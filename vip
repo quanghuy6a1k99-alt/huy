@@ -1,1 +1,2561 @@
-vip
+--// Quang Huy Hub • Giảm Lag Blox Fruits (v6 - Overhauled Edition)
+--// Kiến trúc mô-đun tối ưu, lưu giá trị gốc an toàn để Restore mượt không khựng hình.
+--// UI Cosmic Slate + hiệu ứng chuyển động mượt + bảo vệ chiêu thức & nhân vật + tự động hóa thông minh.
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+-- Dọn phiên bản cũ (v5 / v6 / bản trước) nếu chạy lại
+do
+    local env = (getgenv and getgenv()) or nil
+    if env and env.__LagReducerCleanup then pcall(env.__LagReducerCleanup) end
+    if _G and _G.QuangHuyLagCleanup then pcall(_G.QuangHuyLagCleanup) end
+end
+
+-- ============================================================
+-- 1. SERVICES & EXECUTOR API WRAPPERS
+-- ============================================================
+local Players          = game:GetService("Players")
+local Lighting         = game:GetService("Lighting")
+local Workspace        = game:GetService("Workspace")
+local CoreGui          = game:GetService("CoreGui")
+local UserInputService = game:GetService("UserInputService")
+local RunService       = game:GetService("RunService")
+local TweenService     = game:GetService("TweenService")
+local HttpService      = game:GetService("HttpService")
+local VirtualUser      = game:GetService("VirtualUser")
+
+local StatsService
+pcall(function() StatsService = game:GetService("Stats") end)
+
+local lp = Players.LocalPlayer
+
+local API = {
+    setHidden = sethiddenproperty or set_hidden_property,
+    getHidden = gethiddenproperty or get_hidden_property,
+    setFpsCap = setfpscap or set_fps_cap,
+    getHui    = gethui,
+    readFile  = readfile,
+    writeFile = writefile,
+    isFile    = isfile,
+    getAsset  = getcustomasset or getsynasset,
+    clearTbl  = table.clear or function(t)
+        for k in pairs(t) do t[k] = nil end
+    end,
+}
+
+-- ============================================================
+-- 2. CONSTANTS & BLox FRUITS OPTIMIZATION DATA
+-- ============================================================
+local GUI_NAME      = "QuangHuyHubLagV6"
+local FPS_GUI_NAME  = "QuangHuyHubLagFPSV6"
+local CONFIG_FILE   = "quanghuy_lagreducer_v6.json"
+local MENU_W, MENU_H = 604, 412
+local SPARK_N       = 28
+
+local PALETTE = {
+    grass = Color3.fromRGB(76, 175, 80),
+    sand  = Color3.fromRGB(222, 200, 140),
+    snow  = Color3.fromRGB(240, 244, 248),
+    sea   = Color3.fromRGB(30, 110, 210),
+    sky   = Color3.fromRGB(150, 155, 160),
+}
+
+local ATMOSPHERE_CFG = {
+    Density = 0.4,
+    Offset  = 1,
+    Glare   = 0,
+    Haze    = 0,
+    Color   = PALETTE.sky,
+    Decay   = Color3.fromRGB(120, 124, 130),
+}
+
+-- rbxassetid://... của ảnh trời xám 1 màu (nil = bỏ qua)
+local SKY_GRAY_ASSET = nil
+
+local MATERIAL_COLORS = {
+    [Enum.Material.Grass]      = PALETTE.grass,
+    [Enum.Material.LeafyGrass] = PALETTE.grass,
+    [Enum.Material.Sand]       = PALETTE.sand,
+    [Enum.Material.Snow]       = PALETTE.snow,
+    [Enum.Material.Water]      = PALETTE.sea,
+}
+
+local TERRAIN_COLORS = {
+    [Enum.Material.Grass] = PALETTE.grass,
+    [Enum.Material.Sand]  = PALETTE.sand,
+    [Enum.Material.Snow]  = PALETTE.snow,
+}
+
+-- Vật liệu khối chiêu / phạm vi đòn trong Blox Fruits (luôn có thể bảo vệ để né đòn)
+local SKILL_MATERIALS = {
+    [Enum.Material.Neon]       = true,
+    [Enum.Material.ForceField] = true,
+}
+
+local FX_FOLDER_NAMES = {
+    _worldorigin = true,
+    effects      = true,
+    effect       = true,
+    fx           = true,
+    vfx          = true,
+    debris       = true,
+    hitbox       = true,
+    hitboxes     = true,
+    projectile   = true,
+    projectiles  = true,
+    bullet       = true,
+    bullets      = true,
+}
+
+local HEAVY_EFFECT_CLASSES = {
+    ParticleEmitter = true,
+    Trail           = true,
+    Smoke           = true,
+    Fire            = true,
+    Sparkles        = true,
+    Explosion       = true,
+    Highlight       = true,
+}
+
+local LIGHT_CLASSES = {
+    PointLight   = true,
+    SpotLight    = true,
+    SurfaceLight = true,
+}
+
+local POST_FX_20 = { "BloomEffect", "BlurEffect", "SunRaysEffect", "DepthOfFieldEffect" }
+local POST_FX_50 = { "Clouds", "ColorCorrectionEffect" }
+local SKY_FACES  = { "SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp" }
+local ZERO_TRANSPARENCY_SEQ = NumberSequence.new(1)
+
+local function cloneCfg(t)
+    local out = {}
+    for k, v in pairs(t) do out[k] = v end
+    return out
+end
+
+-- Cấu hình 4 cấp tối ưu chuẩn (có thể tinh chỉnh từng mục ở tab Tùy chỉnh)
+local PRESETS = {
+    [20] = {
+        quality           = 8,
+        partShadows       = true,
+        globalShadows     = true,
+        calmWater         = true,
+        hideHeavyEffects  = false,
+        beamMode          = "keep",     -- "keep" | "simplify" | "off"
+        lightMode         = "keep",     -- "keep" | "fx" | "all"
+        flatMap           = false,
+        flatLighting      = false,
+        flatSky           = false,
+        postFx20          = true,
+        postFx50          = false,
+        hideTextures      = false,
+        meshPerformance   = false,
+        terrainDecoration = true,
+        legacyTech        = false,
+        protectSkills     = true,
+        protectChars      = true,
+        clampFog          = false,
+    },
+    [50] = {
+        quality           = 4,
+        partShadows       = true,
+        globalShadows     = true,
+        calmWater         = true,
+        hideHeavyEffects  = true,
+        beamMode          = "simplify",
+        lightMode         = "fx",
+        flatMap           = true,
+        flatLighting      = true,
+        flatSky           = true,
+        postFx20          = true,
+        postFx50          = true,
+        hideTextures      = false,
+        meshPerformance   = false,
+        terrainDecoration = false,
+        legacyTech        = false,
+        protectSkills     = true,
+        protectChars      = true,
+        clampFog          = false,
+    },
+    [70] = {
+        quality           = 1,
+        partShadows       = true,
+        globalShadows     = true,
+        calmWater         = true,
+        hideHeavyEffects  = true,
+        beamMode          = "off",
+        lightMode         = "all",
+        flatMap           = true,
+        flatLighting      = true,
+        flatSky           = true,
+        postFx20          = true,
+        postFx50          = true,
+        hideTextures      = true,
+        meshPerformance   = true,
+        terrainDecoration = false,
+        legacyTech        = true,
+        protectSkills     = true,
+        protectChars      = true,
+        clampFog          = false,
+    },
+    [90] = {
+        quality           = 1,
+        partShadows       = true,
+        globalShadows     = true,
+        calmWater         = true,
+        hideHeavyEffects  = true,
+        beamMode          = "off",
+        lightMode         = "all",
+        flatMap           = true,
+        flatLighting      = true,
+        flatSky           = true,
+        postFx20          = true,
+        postFx50          = true,
+        hideTextures      = true,
+        meshPerformance   = true,
+        terrainDecoration = false,
+        legacyTech        = true,
+        protectSkills     = true,
+        protectChars      = true,
+        clampFog          = true,
+    },
+}
+
+local DEFAULT_PREFS = {
+    badgeMode      = "full",    -- "compact" | "full" | "off"
+    badgePos       = "center",  -- "center" | "left" | "right"
+    frameBudgetMs  = 5,         -- 2 | 5 | 10
+    restoreOnClose = true,
+    playSplash     = true,
+    autoBoost      = false,
+    antiIdle       = true,
+    fpsCap         = 0,         -- 0 = không đổi, 60 | 120 | 240 | 999
+}
+
+-- ============================================================
+-- 3. CENTRALIZED STATE & THEME
+-- ============================================================
+local C = {
+    bg       = Color3.fromRGB(11, 14, 24),
+    panel    = Color3.fromRGB(17, 22, 38),
+    row      = Color3.fromRGB(24, 31, 54),
+    rowHi    = Color3.fromRGB(34, 44, 78),
+    off      = Color3.fromRGB(52, 62, 92),
+    line     = Color3.fromRGB(43, 54, 92),
+    text     = Color3.fromRGB(238, 242, 255),
+    dim      = Color3.fromRGB(148, 163, 198),
+    ink      = Color3.fromRGB(17, 17, 17),
+    accent   = Color3.fromRGB(66, 133, 244),
+    accentHi = Color3.fromRGB(125, 179, 255),
+    gBlue    = Color3.fromRGB(66, 133, 244),
+    gRed     = Color3.fromRGB(234, 67, 53),
+    gYellow  = Color3.fromRGB(251, 188, 4),
+    gGreen   = Color3.fromRGB(52, 168, 83),
+    gViolet  = Color3.fromRGB(139, 92, 246),
+    green    = Color3.fromRGB(52, 211, 153),
+    amber    = Color3.fromRGB(251, 188, 4),
+    red      = Color3.fromRGB(239, 68, 68),
+    violet   = Color3.fromRGB(167, 139, 250),
+    restoreBg = Color3.fromRGB(33, 47, 79),
+    restoreHi = Color3.fromRGB(45, 65, 108),
+}
+
+local WHITE = Color3.new(1, 1, 1)
+local LEFT  = Enum.TextXAlignment.Left
+
+local GEMINI_SEQ = ColorSequence.new({
+    ColorSequenceKeypoint.new(0.00, C.gYellow),
+    ColorSequenceKeypoint.new(0.32, C.gRed),
+    ColorSequenceKeypoint.new(0.66, C.gBlue),
+    ColorSequenceKeypoint.new(1.00, C.gGreen),
+})
+
+local VERT_GRAD = ColorSequence.new({
+    ColorSequenceKeypoint.new(0.00, C.gRed),
+    ColorSequenceKeypoint.new(0.32, C.gBlue),
+    ColorSequenceKeypoint.new(0.68, C.gBlue),
+    ColorSequenceKeypoint.new(1.00, C.gGreen),
+})
+
+local HORIZ_GRAD = ColorSequence.new({
+    ColorSequenceKeypoint.new(0.00, C.gYellow),
+    ColorSequenceKeypoint.new(0.35, C.gBlue),
+    ColorSequenceKeypoint.new(1.00, Color3.fromRGB(96, 165, 250)),
+})
+
+local LEVEL_COLORS = {
+    [20]     = C.green,
+    [50]     = C.amber,
+    [70]     = C.red,
+    [90]     = C.violet,
+    ["custom"] = C.accentHi,
+}
+
+local S = {
+    Running         = true,
+    CurrentLevel    = nil,          -- nil | 20 | 50 | 70 | 90 | "custom"
+    ActiveCfg       = nil,
+    CustomCfg       = cloneCfg(PRESETS[50]),
+    Prefs           = cloneCfg(DEFAULT_PREFS),
+    Token           = 0,
+    Transitioning   = false,
+    Render3D        = true,
+    OriginalQuality = nil,
+    Status          = "Sẵn sàng • Đồ họa gốc",
+
+    Original        = setmetatable({}, { __mode = "k" }),
+    HiddenOriginal  = setmetatable({}, { __mode = "k" }),
+    Counted         = setmetatable({}, { __mode = "k" }),
+    TerrainOriginal = {},
+    Created         = {},
+
+    Queue           = {},
+    QHead           = 1,
+    QTail           = 0,
+
+    Stats = {
+        Optimized   = 0,
+        BackupProps = 0,
+        LastScanMs  = 0,
+        Ping        = 0,
+        MemoryMB    = 0,
+        FpsNow      = 0,
+        FpsAvg      = 0,
+        FpsMin      = math.huge,
+        FpsMax      = 0,
+        LowStreak   = 0,
+        LastBoostAt = 0,
+    },
+
+    FpsRing = {},
+    Logs    = {},
+
+    Conns        = {},
+    RuntimeConns = {},
+    CamConn      = nil,
+    IdledConn    = nil,
+}
+
+local function trackConn(c)
+    S.Conns[#S.Conns + 1] = c
+    return c
+end
+
+local function trackRuntime(c)
+    S.RuntimeConns[#S.RuntimeConns + 1] = c
+    return c
+end
+
+local function logMsg(msg)
+    local line = os.date("%H:%M:%S") .. "  " .. tostring(msg)
+    table.insert(S.Logs, 1, line)
+    while #S.Logs > 6 do table.remove(S.Logs) end
+end
+
+local function setStatus(msg, shouldLog)
+    S.Status = msg
+    if shouldLog then logMsg(msg) end
+end
+
+-- ============================================================
+-- 4. PERSISTENCE (OPTIONAL, FAIL-SAFE)
+-- ============================================================
+local ConfigStore = {}
+
+function ConfigStore.load()
+    if not (API.isFile and API.readFile) then return false end
+    local ok, raw = pcall(function()
+        if API.isFile(CONFIG_FILE) then
+            return API.readFile(CONFIG_FILE)
+        end
+        return nil
+    end)
+    if not ok or not raw or raw == "" then return false end
+    local okJ, data = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not okJ or type(data) ~= "table" then return false end
+
+    if type(data.prefs) == "table" then
+        for k, def in pairs(DEFAULT_PREFS) do
+            if type(data.prefs[k]) == type(def) then
+                S.Prefs[k] = data.prefs[k]
+            end
+        end
+    end
+    if type(data.custom) == "table" then
+        for k, def in pairs(PRESETS[50]) do
+            if type(data.custom[k]) == type(def) then
+                S.CustomCfg[k] = data.custom[k]
+            end
+        end
+    end
+    return true
+end
+
+function ConfigStore.save()
+    if not API.writeFile then
+        setStatus("Executor không hỗ trợ lưu file cấu hình", true)
+        return false
+    end
+    local ok, encoded = pcall(function()
+        return HttpService:JSONEncode({ prefs = S.Prefs, custom = S.CustomCfg })
+    end)
+    if not ok then return false end
+    local okW = pcall(API.writeFile, CONFIG_FILE, encoded)
+    if okW then
+        setStatus("Đã lưu cấu hình vào " .. CONFIG_FILE, true)
+    else
+        setStatus("Không thể ghi file cấu hình", true)
+    end
+    return okW
+end
+
+ConfigStore.load()
+
+-- ============================================================
+-- 5. OPTIMIZATION ENGINE
+-- ============================================================
+local Engine = {}
+local onStateChanged = function() end
+local onRenderChanged = function() end
+
+local function getBudgetSec()
+    return math.clamp(tonumber(S.Prefs.frameBudgetMs) or 5, 1, 20) / 1000
+end
+
+local function clearQueue()
+    API.clearTbl(S.Queue)
+    S.QHead, S.QTail = 1, 0
+end
+
+local function enqueue(inst)
+    S.QTail += 1
+    S.Queue[S.QTail] = inst
+end
+
+local function queueLen()
+    local n = S.QTail - S.QHead + 1
+    return (n > 0) and n or 0
+end
+
+local function disconnectRuntimeConns()
+    if S.CamConn then
+        pcall(function() S.CamConn:Disconnect() end)
+        S.CamConn = nil
+    end
+    for i = #S.RuntimeConns, 1, -1 do
+        local c = S.RuntimeConns[i]
+        S.RuntimeConns[i] = nil
+        pcall(function() c:Disconnect() end)
+    end
+    clearQueue()
+end
+
+local function setProp(inst, prop, value)
+    local ok, cur = pcall(function() return inst[prop] end)
+    if not ok or cur == value then return end
+    local rec = S.Original[inst]
+    if not rec then
+        rec = {}
+        S.Original[inst] = rec
+    end
+    if rec[prop] == nil then
+        rec[prop] = cur
+        S.Stats.BackupProps += 1
+    end
+    pcall(function() inst[prop] = value end)
+end
+
+local function setHiddenProp(inst, prop, value)
+    if API.setHidden and API.getHidden then
+        local ok, cur = pcall(API.getHidden, inst, prop)
+        if ok then
+            if cur == value then return end
+            local rec = S.HiddenOriginal[inst]
+            if not rec then
+                rec = {}
+                S.HiddenOriginal[inst] = rec
+            end
+            if rec[prop] == nil then
+                rec[prop] = cur
+                S.Stats.BackupProps += 1
+            end
+            pcall(API.setHidden, inst, prop, value)
+            return
+        end
+    end
+    setProp(inst, prop, value)
+end
+
+-- Memoize ancestor lookups để quét map 20k+ part cực nhanh mà không mất độ chính xác
+local function isCharacterOrTool(inst, ctx, allowNegCache)
+    local cur = inst.Parent
+    local visited
+    while cur and cur ~= Workspace do
+        local cached = ctx.charCache[cur]
+        if cached ~= nil then
+            if visited then
+                for i = 1, #visited do
+                    if cached or allowNegCache then
+                        ctx.charCache[visited[i]] = cached
+                    end
+                end
+            end
+            return cached
+        end
+
+        local cls = cur.ClassName
+        if cls == "Tool" or cls == "Accessory" or cls == "Accoutrement"
+            or (cls == "Model" and cur:FindFirstChildOfClass("Humanoid") ~= nil) then
+            ctx.charCache[cur] = true
+            if visited then
+                for i = 1, #visited do ctx.charCache[visited[i]] = true end
+            end
+            return true
+        end
+
+        if not visited then visited = {} end
+        visited[#visited + 1] = cur
+        cur = cur.Parent
+    end
+    if allowNegCache and visited then
+        for i = 1, #visited do ctx.charCache[visited[i]] = false end
+    end
+    return false
+end
+
+local function isFXContainer(inst, ctx)
+    local cam = Workspace.CurrentCamera
+    if cam and inst:IsDescendantOf(cam) then return true end
+    local cur = inst.Parent
+    local visited
+    while cur and cur ~= Workspace do
+        local cached = ctx.fxCache[cur]
+        if cached ~= nil then
+            if visited then
+                for i = 1, #visited do ctx.fxCache[visited[i]] = cached end
+            end
+            return cached
+        end
+        if FX_FOLDER_NAMES[string.lower(cur.Name)] then
+            ctx.fxCache[cur] = true
+            if visited then
+                for i = 1, #visited do ctx.fxCache[visited[i]] = true end
+            end
+            return true
+        end
+        if not visited then visited = {} end
+        visited[#visited + 1] = cur
+        cur = cur.Parent
+    end
+    if visited then
+        for i = 1, #visited do ctx.fxCache[visited[i]] = false end
+    end
+    return false
+end
+
+local function markOptimized(inst)
+    if not S.Counted[inst] then
+        S.Counted[inst] = true
+        S.Stats.Optimized += 1
+    end
+end
+
+local function buildDisableSet(cfg)
+    local s = {}
+    if cfg.postFx20 then
+        for _, cls in ipairs(POST_FX_20) do s[cls] = true end
+    end
+    if cfg.postFx50 then
+        for _, cls in ipairs(POST_FX_50) do s[cls] = true end
+    end
+    if cfg.lightMode == "all" then
+        for cls in pairs(LIGHT_CLASSES) do s[cls] = true end
+    end
+    return s
+end
+
+local function hideHeavyEffect(inst)
+    local cls = inst.ClassName
+    if cls == "ParticleEmitter" then
+        setProp(inst, "Enabled", false)
+        setProp(inst, "Rate", 0)
+        setProp(inst, "Transparency", ZERO_TRANSPARENCY_SEQ)
+    elseif cls == "Explosion" then
+        setProp(inst, "Visible", false)
+    else
+        setProp(inst, "Enabled", false)
+    end
+    markOptimized(inst)
+end
+
+local function applyBeam(inst, mode)
+    if mode == "off" then
+        setProp(inst, "Enabled", false)
+        markOptimized(inst)
+    elseif mode == "simplify" then
+        setProp(inst, "Texture", "")
+        setProp(inst, "TextureSpeed", 0)
+        setProp(inst, "Segments", 2)
+        setProp(inst, "LightEmission", 0)
+        setProp(inst, "LightInfluence", 0)
+        markOptimized(inst)
+    end
+end
+
+-- Xử lý nhanh O(1) cho hiệu ứng, PostFX, Beam, Light
+local function applyFast(inst, cfg, ctx, isNew)
+    if not inst or not inst.Parent or inst == ctx.terrain then return true end
+    local cls = inst.ClassName
+
+    if ctx.disable[cls] then
+        setProp(inst, "Enabled", false)
+        markOptimized(inst)
+        return true
+    end
+
+    if HEAVY_EFFECT_CLASSES[cls] then
+        if cfg.hideHeavyEffects then
+            hideHeavyEffect(inst)
+        end
+        return true
+    end
+
+    if cls == "Beam" then
+        if cfg.beamMode ~= "keep" then
+            applyBeam(inst, cfg.beamMode)
+        end
+        return true
+    end
+
+    if LIGHT_CLASSES[cls] then
+        if cfg.lightMode == "all" then
+            setProp(inst, "Enabled", false)
+            markOptimized(inst)
+        elseif cfg.lightMode == "fx" then
+            local isChar = isCharacterOrTool(inst, ctx, not isNew)
+            if isNew or isFXContainer(inst, ctx) or isChar then
+                setProp(inst, "Enabled", false)
+                markOptimized(inst)
+            end
+        end
+        return true
+    end
+
+    return false
+end
+
+-- Xử lý BasePart / MeshPart / Decal / Texture (chạy theo frame budget)
+local function applyHeavyPart(inst, cfg, ctx, isNew)
+    if not inst or not inst.Parent or inst == ctx.terrain then return end
+    if ctx.seen[inst] then return end
+    ctx.seen[inst] = true
+
+    local allowNeg = not isNew
+
+    if inst:IsA("BasePart") then
+        local changed = false
+        if cfg.partShadows then
+            setProp(inst, "CastShadow", false)
+            changed = true
+        end
+
+        local isSkill = cfg.protectSkills and SKILL_MATERIALS[inst.Material] == true
+        local isChar  = cfg.protectChars and isCharacterOrTool(inst, ctx, allowNeg)
+        local isFx    = cfg.protectSkills and isFXContainer(inst, ctx)
+
+        if cfg.flatMap and not isSkill and not isChar and not isFx then
+            local col = MATERIAL_COLORS[inst.Material]
+            if col then setProp(inst, "Color", col) end
+            setProp(inst, "Material", Enum.Material.SmoothPlastic)
+            setProp(inst, "Reflectance", 0)
+            changed = true
+        end
+
+        if cfg.meshPerformance and inst:IsA("MeshPart") and not isChar then
+            setProp(inst, "RenderFidelity", Enum.RenderFidelity.Performance)
+            changed = true
+        end
+
+        if changed then markOptimized(inst) end
+    elseif cfg.hideTextures and inst:IsA("Decal") then
+        if not (cfg.protectChars and isCharacterOrTool(inst, ctx, allowNeg)) then
+            setProp(inst, "Transparency", 1)
+            markOptimized(inst)
+        end
+    end
+end
+
+local function applyFlatEnvironment(terrain, cfg)
+    if terrain and cfg.flatMap then
+        setProp(terrain, "WaterColor", PALETTE.sea)
+        for mat, color in pairs(TERRAIN_COLORS) do
+            local ok, cur = pcall(function() return terrain:GetMaterialColor(mat) end)
+            if ok and cur ~= color then
+                if S.TerrainOriginal[mat] == nil then
+                    S.TerrainOriginal[mat] = cur
+                    S.Stats.BackupProps += 1
+                end
+                pcall(function() terrain:SetMaterialColor(mat, color) end)
+            end
+        end
+    end
+
+    if cfg.flatSky then
+        setProp(Lighting, "FogColor", PALETTE.sky)
+        local sky = Lighting:FindFirstChildOfClass("Sky")
+        if not sky and SKY_GRAY_ASSET then
+            sky = Instance.new("Sky")
+            sky.Parent = Lighting
+            S.Created[#S.Created + 1] = sky
+        end
+        if sky then
+            setProp(sky, "StarCount", 0)
+            setProp(sky, "CelestialBodiesShown", false)
+            if SKY_GRAY_ASSET then
+                for _, face in ipairs(SKY_FACES) do
+                    setProp(sky, face, SKY_GRAY_ASSET)
+                end
+            end
+        end
+
+        local atm = Lighting:FindFirstChildOfClass("Atmosphere")
+        if atm then
+            for prop, value in pairs(ATMOSPHERE_CFG) do setProp(atm, prop, value) end
+        else
+            atm = Instance.new("Atmosphere")
+            for prop, value in pairs(ATMOSPHERE_CFG) do atm[prop] = value end
+            atm.Parent = Lighting
+            S.Created[#S.Created + 1] = atm
+        end
+    end
+end
+
+local function applyGlobalSettings(cfg, terrain)
+    if S.OriginalQuality == nil then
+        local ok, q = pcall(function() return settings().Rendering.QualityLevel end)
+        if ok then S.OriginalQuality = q end
+    end
+
+    local qNum = math.clamp(math.floor(tonumber(cfg.quality) or 5), 1, 10)
+    pcall(function()
+        settings().Rendering.QualityLevel = Enum.QualityLevel[string.format("Level%02d", qNum)]
+    end)
+
+    if cfg.globalShadows then
+        setProp(Lighting, "GlobalShadows", false)
+        setProp(Lighting, "ShadowSoftness", 0)
+    end
+    if cfg.flatLighting then
+        setProp(Lighting, "EnvironmentDiffuseScale", 0)
+        setProp(Lighting, "EnvironmentSpecularScale", 0)
+    end
+    if cfg.clampFog then
+        setProp(Lighting, "FogStart", 200)
+        setProp(Lighting, "FogEnd", 1100)
+    end
+    if cfg.legacyTech then
+        setHiddenProp(Lighting, "Technology", Enum.Technology.Compatibility)
+    end
+
+    if terrain and cfg.calmWater then
+        setProp(terrain, "WaterWaveSize", 0)
+        setProp(terrain, "WaterWaveSpeed", 0)
+        setProp(terrain, "WaterReflectance", 0)
+    end
+    if terrain and cfg.terrainDecoration == false then
+        setHiddenProp(terrain, "Decoration", false)
+    end
+
+    applyFlatEnvironment(terrain, cfg)
+end
+
+-- Khôi phục giá trị gốc (hỗ trợ async theo frame budget để không đơ màn hình)
+local function restoreCore(async, myToken)
+    local budget = getBudgetSec()
+    local t0 = os.clock()
+
+    local function maybeYield()
+        if not async then return false end
+        if myToken ~= S.Token then return true end
+        if os.clock() - t0 > budget then
+            task.wait()
+            t0 = os.clock()
+            if myToken ~= S.Token then return true end
+        end
+        return false
+    end
+
+    for inst, rec in pairs(S.Original) do
+        if inst and inst.Parent then
+            for prop, value in pairs(rec) do
+                pcall(function() inst[prop] = value end)
+            end
+        end
+        if maybeYield() then return false end
+    end
+    API.clearTbl(S.Original)
+
+    local terrain = Workspace:FindFirstChildOfClass("Terrain")
+    if terrain then
+        for mat, color in pairs(S.TerrainOriginal) do
+            pcall(function() terrain:SetMaterialColor(mat, color) end)
+        end
+    end
+    API.clearTbl(S.TerrainOriginal)
+
+    for inst, rec in pairs(S.HiddenOriginal) do
+        if inst and inst.Parent then
+            for prop, value in pairs(rec) do
+                if API.setHidden then
+                    pcall(API.setHidden, inst, prop, value)
+                else
+                    pcall(function() inst[prop] = value end)
+                end
+            end
+        end
+        if maybeYield() then return false end
+    end
+    API.clearTbl(S.HiddenOriginal)
+
+    for _, inst in ipairs(S.Created) do
+        pcall(function() inst:Destroy() end)
+    end
+    API.clearTbl(S.Created)
+
+    if S.OriginalQuality then
+        pcall(function() settings().Rendering.QualityLevel = S.OriginalQuality end)
+    end
+
+    API.clearTbl(S.Counted)
+    S.Stats.Optimized = 0
+    S.Stats.BackupProps = 0
+    return true
+end
+
+function Engine.set3DRender(enabled)
+    S.Render3D = enabled and true or false
+    pcall(function() RunService:Set3dRenderingEnabled(S.Render3D) end)
+    logMsg(S.Render3D and "Đã BẬT lại 3D Render" or "Đã TẮT 3D Render (AFK tiết kiệm GPU)")
+    onRenderChanged(S.Render3D)
+end
+
+function Engine.setFpsCap(cap)
+    cap = tonumber(cap) or 0
+    S.Prefs.fpsCap = cap
+    if not API.setFpsCap then
+        if cap > 0 then
+            setStatus("Executor không hỗ trợ giới hạn FPS", true)
+        end
+        return false
+    end
+    if cap > 0 then
+        local ok = pcall(API.setFpsCap, cap)
+        if ok then
+            logMsg("Đã đặt FPS Cap: " .. (cap >= 999 and "Max" or tostring(cap)))
+        end
+        return ok
+    end
+    return true
+end
+
+function Engine.setAntiIdle(enabled)
+    S.Prefs.antiIdle = enabled and true or false
+    if S.IdledConn then
+        pcall(function() S.IdledConn:Disconnect() end)
+        S.IdledConn = nil
+    end
+    if S.Prefs.antiIdle then
+        S.IdledConn = lp.Idled:Connect(function()
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end)
+    end
+end
+
+function Engine.restore(async)
+    S.Token += 1
+    local myToken = S.Token
+    disconnectRuntimeConns()
+
+    if not S.Render3D then Engine.set3DRender(true) end
+
+    if not async then
+        S.Transitioning = false
+        restoreCore(false, myToken)
+        S.CurrentLevel = nil
+        S.ActiveCfg = nil
+        setStatus("Đã khôi phục đồ họa gốc", true)
+        onStateChanged()
+        return
+    end
+
+    S.Transitioning = true
+    setStatus("Đang khôi phục đồ họa gốc...", false)
+    onStateChanged()
+
+    task.spawn(function()
+        local finished = restoreCore(true, myToken)
+        if finished and myToken == S.Token then
+            S.CurrentLevel = nil
+            S.ActiveCfg = nil
+            S.Transitioning = false
+            setStatus("Đã khôi phục đồ họa gốc", true)
+            onStateChanged()
+        end
+    end)
+end
+
+local function makeContext(cfg, terrain)
+    return {
+        terrain   = terrain,
+        disable   = buildDisableSet(cfg),
+        seen      = setmetatable({}, { __mode = "k" }),
+        charCache = setmetatable({}, { __mode = "k" }),
+        fxCache   = setmetatable({}, { __mode = "k" }),
+    }
+end
+
+local activeCtx = nil
+
+function Engine.apply(levelTag, rawCfg, force)
+    if not rawCfg then return end
+    if not force and levelTag ~= "custom" and S.CurrentLevel == levelTag and not S.Transitioning then
+        setStatus("Mức " .. tostring(levelTag) .. "% đang được bật", false)
+        onStateChanged()
+        return
+    end
+
+    local cfg = cloneCfg(rawCfg)
+    S.Token += 1
+    local myToken = S.Token
+    disconnectRuntimeConns()
+
+    S.Transitioning = true
+    S.CurrentLevel = levelTag
+    S.ActiveCfg = cfg
+    local label = (levelTag == "custom") and "Tùy chỉnh" or (tostring(levelTag) .. "%")
+    setStatus("Đang áp dụng mức " .. label .. "...", false)
+    onStateChanged()
+
+    task.spawn(function()
+        -- Khôi phục mượt trước khi áp cấu hình mới để không tồn dư thuộc tính cũ
+        local okRestore = restoreCore(true, myToken)
+        if not okRestore or myToken ~= S.Token then return end
+
+        local terrain = Workspace:FindFirstChildOfClass("Terrain")
+        local ctx = makeContext(cfg, terrain)
+        activeCtx = ctx
+
+        applyGlobalSettings(cfg, terrain)
+
+        for _, inst in ipairs(Lighting:GetDescendants()) do
+            pcall(applyFast, inst, cfg, ctx, false)
+        end
+
+        local function onAdded(inst)
+            if myToken ~= S.Token then return end
+            local ok, handled = pcall(applyFast, inst, cfg, ctx, true)
+            if ok and not handled then
+                enqueue(inst)
+            end
+        end
+
+        trackRuntime(Workspace.DescendantAdded:Connect(onAdded))
+        trackRuntime(Lighting.DescendantAdded:Connect(function(inst)
+            if myToken ~= S.Token then return end
+            pcall(applyFast, inst, cfg, ctx, true)
+        end))
+
+        local function hookCamera()
+            if S.CamConn then
+                pcall(function() S.CamConn:Disconnect() end)
+                S.CamConn = nil
+            end
+            local cam = Workspace.CurrentCamera
+            if not cam then return end
+            S.CamConn = cam.DescendantAdded:Connect(onAdded)
+            task.spawn(function()
+                for _, inst in ipairs(cam:GetDescendants()) do
+                    if myToken ~= S.Token then return end
+                    local ok, handled = pcall(applyFast, inst, cfg, ctx, false)
+                    if ok and not handled then enqueue(inst) end
+                end
+            end)
+        end
+        hookCamera()
+        trackRuntime(Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+            if myToken == S.Token then hookCamera() end
+        end))
+
+        -- Xử lý hàng đợi object mới sinh trong combat theo Frame Budget
+        trackRuntime(RunService.Heartbeat:Connect(function()
+            if myToken ~= S.Token or S.QHead > S.QTail then return end
+            local budget = getBudgetSec()
+            local t0 = os.clock()
+            while S.QHead <= S.QTail do
+                local inst = S.Queue[S.QHead]
+                S.Queue[S.QHead] = nil
+                S.QHead += 1
+                if inst then
+                    pcall(applyHeavyPart, inst, cfg, ctx, true)
+                end
+                if os.clock() - t0 > budget then return end
+            end
+            S.QHead, S.QTail = 1, 0
+        end))
+
+        -- Quét toàn bộ Workspace chia nhỏ theo Frame Budget
+        local scanStart = os.clock()
+        local frameStart = scanStart
+        local budget = getBudgetSec()
+        local list = Workspace:GetDescendants()
+
+        for i = 1, #list do
+            if myToken ~= S.Token then return end
+            local inst = list[i]
+            if not applyFast(inst, cfg, ctx, false) then
+                pcall(applyHeavyPart, inst, cfg, ctx, false)
+            end
+            if (i % 64 == 0) and (os.clock() - frameStart > budget) then
+                task.wait()
+                frameStart = os.clock()
+            end
+        end
+
+        if myToken == S.Token then
+            S.Stats.LastScanMs = math.floor((os.clock() - scanStart) * 1000 + 0.5)
+            S.Transitioning = false
+            setStatus("Đang chạy • Mức " .. label .. " (" .. S.Stats.Optimized .. " obj • " .. S.Stats.LastScanMs .. "ms)", true)
+            onStateChanged()
+        end
+    end)
+end
+
+function Engine.rescan()
+    if not S.ActiveCfg then
+        setStatus("Chưa bật mức giảm lag nào để quét lại", false)
+        return
+    end
+    local myToken = S.Token
+    local cfg = S.ActiveCfg
+    local terrain = Workspace:FindFirstChildOfClass("Terrain")
+    local ctx = activeCtx or makeContext(cfg, terrain)
+    API.clearTbl(ctx.seen)
+    S.Transitioning = true
+    setStatus("Đang quét lại Workspace...", false)
+    onStateChanged()
+
+    task.spawn(function()
+        local scanStart = os.clock()
+        local frameStart = scanStart
+        local budget = getBudgetSec()
+        local list = Workspace:GetDescendants()
+        for i = 1, #list do
+            if myToken ~= S.Token then return end
+            local inst = list[i]
+            if not applyFast(inst, cfg, ctx, false) then
+                pcall(applyHeavyPart, inst, cfg, ctx, false)
+            end
+            if (i % 64 == 0) and (os.clock() - frameStart > budget) then
+                task.wait()
+                frameStart = os.clock()
+            end
+        end
+        if myToken == S.Token then
+            S.Stats.LastScanMs = math.floor((os.clock() - scanStart) * 1000 + 0.5)
+            S.Transitioning = false
+            setStatus("Quét lại hoàn tất (" .. S.Stats.LastScanMs .. "ms)", true)
+            onStateChanged()
+        end
+    end)
+end
+
+function Engine.flushQueue()
+    local n = queueLen()
+    clearQueue()
+    setStatus("Đã dọn hàng đợi (" .. n .. " obj)", true)
+end
+
+function Engine.forceGC()
+    local ok, before = pcall(function() return collectgarbage("count") end)
+    pcall(collectgarbage, "collect")
+    local ok2, after = pcall(function() return collectgarbage("count") end)
+    if ok and ok2 then
+        local freed = math.max(0, (before - after) / 1024)
+        setStatus(string.format("Đã thu hồi rác GC (giải phóng %.1f MB)", freed), true)
+    else
+        setStatus("Đã gọi thu hồi rác GC", true)
+    end
+end
+
+-- ============================================================
+-- 6. UI HELPERS (GEMINI COSMIC SLATE + RESPONSIVE)
+-- ============================================================
+local function guiParent()
+    if API.getHui then
+        local ok, h = pcall(API.getHui)
+        if ok and h then return h end
+    end
+    local ok2 = pcall(function() return CoreGui.Name end)
+    if ok2 then return CoreGui end
+    return lp:WaitForChild("PlayerGui")
+end
+
+local parent = guiParent()
+for _, host in ipairs({ parent, lp:FindFirstChild("PlayerGui") }) do
+    if host then
+        for _, n in ipairs({
+            "QuangHuyHubGiamLag", "QuangHuyHubFPS", "LagReducerMenu",
+            GUI_NAME, FPS_GUI_NAME,
+        }) do
+            local old = host:FindFirstChild(n)
+            if old then old:Destroy() end
+        end
+    end
+end
+
+local UI = {}
+
+function UI.mk(class, props, par)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    o.Parent = par
+    return o
+end
+
+function UI.corner(o, r)
+    return UI.mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o)
+end
+
+function UI.stroke(o, color, transparency, thickness)
+    return UI.mk("UIStroke", {
+        Color           = color or C.line,
+        Transparency    = transparency or 0,
+        Thickness       = thickness or 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, o)
+end
+
+function UI.gradient(o, c0, c1, rot)
+    return UI.mk("UIGradient", { Color = ColorSequence.new(c0, c1), Rotation = rot or 90 }, o)
+end
+
+function UI.pad(o, l, r, t, b)
+    return UI.mk("UIPadding", {
+        PaddingLeft   = UDim.new(0, l or 0),
+        PaddingRight  = UDim.new(0, r or 0),
+        PaddingTop    = UDim.new(0, t or 0),
+        PaddingBottom = UDim.new(0, b or 0),
+    }, o)
+end
+
+function UI.tween(o, props, t, style, dir)
+    local tw = TweenService:Create(
+        o,
+        TweenInfo.new(t or 0.16, style or Enum.EasingStyle.Quart, dir or Enum.EasingDirection.Out),
+        props
+    )
+    tw:Play()
+    return tw
+end
+
+function UI.hover(btn, base, over, st, baseTr, overTr)
+    btn.MouseEnter:Connect(function()
+        UI.tween(btn, { BackgroundColor3 = over }, 0.12)
+        if st and overTr then UI.tween(st, { Transparency = overTr }, 0.12) end
+    end)
+    btn.MouseLeave:Connect(function()
+        UI.tween(btn, { BackgroundColor3 = base }, 0.12)
+        if st and baseTr then UI.tween(st, { Transparency = baseTr }, 0.12) end
+    end)
+end
+
+-- Vector 4-pointed Gemini sparkle logo (ưu tiên gemini_logo.png nếu có)
+function UI.geminiLogo(par, size, pos, z)
+    local zi = z or (par and par.ZIndex or 1)
+    local f = UI.mk("Frame", {
+        Size = UDim2.fromOffset(size, size), Position = pos,
+        BackgroundTransparency = 1, ZIndex = zi,
+    }, par)
+
+    if API.isFile and API.getAsset then
+        local ok, id = pcall(function()
+            if API.isFile("gemini_logo.png") then return API.getAsset("gemini_logo.png") end
+        end)
+        if ok and id then
+            UI.mk("ImageLabel", {
+                Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+                Image = id, ScaleType = Enum.ScaleType.Fit, ZIndex = zi,
+            }, f)
+            return f
+        end
+    end
+
+    local k = size / 100
+    local function oval(w, h, seq, rot)
+        local p = UI.mk("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(math.max(2, w), math.max(2, h)),
+            BackgroundColor3 = WHITE, BorderSizePixel = 0, ZIndex = zi,
+        }, f)
+        UI.corner(p, math.ceil(math.max(w, h)))
+        UI.mk("UIGradient", { Color = seq, Rotation = rot }, p)
+        return p
+    end
+
+    oval(14 * k, 98 * k, VERT_GRAD, 90)
+    oval(98 * k, 14 * k, HORIZ_GRAD, 0)
+    oval(28 * k, 68 * k, VERT_GRAD, 90)
+    oval(68 * k, 28 * k, HORIZ_GRAD, 0)
+
+    local core = UI.mk("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(math.max(4, 34 * k), math.max(4, 34 * k)),
+        Rotation = 45, BackgroundColor3 = WHITE, BorderSizePixel = 0, ZIndex = zi,
+    }, f)
+    UI.corner(core, math.max(2, 8 * k))
+    UI.gradient(core, C.gBlue, Color3.fromRGB(96, 165, 250), 45)
+    return f
+end
+
+local ICONS = {
+    boost    = { { 11, 10, 3, 18, 45, 1.5 }, { 7.1, 13.9, 11, 3, 45, 1.5 }, { 15.2, 6.2, 5, 5, 0, "full" } },
+    tune     = { { 11, 6, 16, 2.5, 0, 1.2 }, { 7, 6, 5, 5, 0, "full" }, { 11, 11, 16, 2.5, 0, 1.2 }, { 15, 11, 5, 5, 0, "full" }, { 11, 16, 16, 2.5, 0, 1.2 }, { 9, 16, 5, 5, 0, "full" } },
+    stats    = { { 5.5, 15, 4, 8, 0, 1.2 }, { 11, 12.5, 4, 13, 0, 1.2 }, { 16.5, 10, 4, 18, 0, 1.2 } },
+    settings = { { 11, 11, 13, 13, 0, "full" }, { 11, 11, 6, 6, 45, 1.2 }, { 11, 3.5, 3, 4, 0, 1 }, { 11, 18.5, 3, 4, 0, 1 }, { 3.5, 11, 4, 3, 0, 1 }, { 18.5, 11, 4, 3, 0, 1 } },
+}
+
+function UI.makeIcon(par, kind, px, pos)
+    local f = UI.mk("Frame", { Size = UDim2.fromOffset(px, px), Position = pos, BackgroundTransparency = 1 }, par)
+    local s = px / 22
+    local parts = {}
+    for i, p in ipairs(ICONS[kind]) do
+        local isCut = (kind == "settings" and i == 2)
+        local part = UI.mk("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromOffset(p[1] * s, p[2] * s),
+            Size = UDim2.fromOffset(p[3] * s, p[4] * s),
+            Rotation = p[5],
+            BackgroundColor3 = isCut and C.panel or C.dim,
+            BorderSizePixel = 0,
+        }, f)
+        local r = p[6]
+        UI.corner(part, (r == "full") and (p[3] * s / 2) or (r * s))
+        if not isCut then parts[#parts + 1] = part end
+    end
+    return function(color)
+        for _, part in ipairs(parts) do part.BackgroundColor3 = color end
+    end
+end
+
+-- ============================================================
+-- 7. SCREENGUIS (FPS BADGE + 3D RECOVERY + MAIN HUB)
+-- ============================================================
+local Gui = UI.mk("ScreenGui", {
+    Name = GUI_NAME, ResetOnSpawn = false, DisplayOrder = 100,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, parent)
+
+local FpsGui = UI.mk("ScreenGui", {
+    Name = FPS_GUI_NAME, ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 101,
+}, parent)
+
+-- ---- FPS / Ping / Mode Badge ----
+local FpsPill = UI.mk("Frame", {
+    Name = "FPSBadge", AnchorPoint = Vector2.new(0.5, 0),
+    Position = UDim2.new(0.5, 0, 0, 4), AutomaticSize = Enum.AutomaticSize.X,
+    Size = UDim2.fromOffset(0, 24), BackgroundColor3 = C.bg,
+    BackgroundTransparency = 0.14, BorderSizePixel = 0,
+}, FpsGui)
+UI.corner(FpsPill, 12)
+local fpsStroke = UI.stroke(FpsPill, C.line, 0.3, 1)
+UI.pad(FpsPill, 10, 11, 0, 0)
+UI.mk("UIListLayout", {
+    FillDirection = Enum.FillDirection.Horizontal,
+    VerticalAlignment = Enum.VerticalAlignment.Center,
+    HorizontalAlignment = Enum.HorizontalAlignment.Center,
+    Padding = UDim.new(0, 6),
+}, FpsPill)
+
+local fpsDot = UI.mk("Frame", {
+    Size = UDim2.fromOffset(6, 6), BackgroundColor3 = C.dim, BorderSizePixel = 0,
+}, FpsPill)
+UI.corner(fpsDot, 3)
+
+local fpsLabel = UI.mk("TextLabel", {
+    AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.new(0, 0, 1, 0),
+    BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 11,
+    TextColor3 = C.text, Text = "FPS --",
+}, FpsPill)
+
+local function applyBadgePrefs()
+    local mode = S.Prefs.badgeMode
+    local pos  = S.Prefs.badgePos
+    FpsPill.Visible = (mode ~= "off")
+    if pos == "left" then
+        FpsPill.AnchorPoint = Vector2.new(0, 0)
+        FpsPill.Position = UDim2.new(0, 12, 0, 6)
+    elseif pos == "right" then
+        FpsPill.AnchorPoint = Vector2.new(1, 0)
+        FpsPill.Position = UDim2.new(1, -12, 0, 6)
+    else
+        FpsPill.AnchorPoint = Vector2.new(0.5, 0)
+        FpsPill.Position = UDim2.new(0.5, 0, 0, 4)
+    end
+end
+applyBadgePrefs()
+
+-- ---- 3D Render OFF Fail-safe Banner ----
+local RenderOverlay = UI.mk("TextButton", {
+    Text = "", AutoButtonColor = false, Visible = false,
+    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(360, 124), BackgroundColor3 = C.panel,
+    BorderSizePixel = 0, ZIndex = 40,
+}, Gui)
+UI.corner(RenderOverlay, 16)
+local roStroke = UI.stroke(RenderOverlay, WHITE, 0.1, 1.6)
+UI.mk("UIGradient", { Color = GEMINI_SEQ, Rotation = 25 }, roStroke)
+UI.mk("TextLabel", {
+    Text = "3D Render đang TẮT (AFK Mode)", Font = Enum.Font.GothamBold, TextSize = 16,
+    TextColor3 = C.text, BackgroundTransparency = 1,
+    Position = UDim2.new(0, 20, 0, 22), Size = UDim2.new(1, -40, 0, 24), ZIndex = 41,
+}, RenderOverlay)
+UI.mk("TextLabel", {
+    Text = "Bấm vào khung này hoặc nhấn F8 để bật lại hình ảnh game",
+    Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = C.dim,
+    BackgroundTransparency = 1, Position = UDim2.new(0, 20, 0, 52),
+    Size = UDim2.new(1, -40, 0, 20), ZIndex = 41,
+}, RenderOverlay)
+local roBtn = UI.mk("Frame", {
+    AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -18),
+    Size = UDim2.fromOffset(180, 30), BackgroundColor3 = C.accent, BorderSizePixel = 0, ZIndex = 41,
+}, RenderOverlay)
+UI.corner(roBtn, 8)
+UI.mk("TextLabel", {
+    Text = "Bật lại 3D Render", Font = Enum.Font.GothamBold, TextSize = 12,
+    TextColor3 = WHITE, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ZIndex = 42,
+}, roBtn)
+RenderOverlay.MouseButton1Click:Connect(function()
+    Engine.set3DRender(true)
+end)
+
+-- ---- Main Window ----
+local Main = UI.mk("Frame", {
+    Name = "Main", AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(MENU_W, MENU_H),
+    BackgroundColor3 = WHITE, BorderSizePixel = 0, ClipsDescendants = true,
+    Active = true, Visible = false,
+}, Gui)
+UI.corner(Main, 14)
+local mainStroke = UI.stroke(Main, WHITE, 0.16, 1.4)
+UI.mk("UIGradient", { Color = GEMINI_SEQ, Rotation = 25 }, mainStroke)
+UI.gradient(Main, Color3.fromRGB(17, 22, 38), Color3.fromRGB(9, 12, 22), 100)
+
+local MainScale = UI.mk("UIScale", { Scale = 1 }, Main)
+local baseScale = 1
+
+local function getGuiBounds()
+    local sz = Gui.AbsoluteSize
+    if sz.X > 0 and sz.Y > 0 then return sz end
+    local cam = Workspace.CurrentCamera
+    if cam and cam.ViewportSize.X > 0 and cam.ViewportSize.Y > 0 then
+        return cam.ViewportSize
+    end
+    return Vector2.new(1280, 720)
+end
+
+local function targetFinalSize(target)
+    if target == Main then
+        return Vector2.new(MENU_W * baseScale, MENU_H * baseScale)
+    end
+    return target.AbsoluteSize
+end
+
+local function clampToBounds(target, margin)
+    local bounds = getGuiBounds()
+    local m = margin or 8
+    local sz = targetFinalSize(target)
+    if sz.X <= 0 or sz.Y <= 0 then return end
+    local ap, pos = target.AnchorPoint, target.Position
+    local cx = pos.X.Scale * bounds.X + pos.X.Offset
+    local cy = pos.Y.Scale * bounds.Y + pos.Y.Offset
+    local minX = ap.X * sz.X + m
+    local maxX = math.max(minX, bounds.X - (1 - ap.X) * sz.X - m)
+    local minY = ap.Y * sz.Y + m
+    local maxY = math.max(minY, bounds.Y - (1 - ap.Y) * sz.Y - m)
+    target.Position = UDim2.fromOffset(math.clamp(cx, minX, maxX), math.clamp(cy, minY, maxY))
+end
+
+local Fab -- forward decl
+
+local function updateViewportScale()
+    local bounds = getGuiBounds()
+    local sx = (bounds.X - 24) / MENU_W
+    local sy = (bounds.Y - 36) / MENU_H
+    baseScale = math.clamp(math.min(sx, sy), 0.56, 1)
+    if Main.Visible then
+        MainScale.Scale = baseScale
+        clampToBounds(Main, 8)
+    end
+    if Fab and Fab.Visible then
+        clampToBounds(Fab, 8)
+    end
+end
+
+trackConn(Gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(updateViewportScale))
+updateViewportScale()
+
+-- Kéo thả mượt (theo dõi riêng từng kết nối, tự khóa trong khung playable)
+local function makeDraggable(handle, target, onTap)
+    local dragging, moved = false, false
+    local startInput, startPos
+    trackConn(handle.InputBegan:Connect(function(input)
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1
+            and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        dragging, moved = true, false
+        startInput, startPos = input.Position, target.Position
+        local endConn
+        endConn = input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+                pcall(function() endConn:Disconnect() end)
+                if not moved and onTap then onTap() end
+            end
+        end)
+    end))
+    trackConn(UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement
+            and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        local d = input.Position - startInput
+        if d.Magnitude > 5 then moved = true end
+        if moved then
+            local bounds = getGuiBounds()
+            local sz = targetFinalSize(target)
+            local ap = target.AnchorPoint
+            local cx = startPos.X.Scale * bounds.X + startPos.X.Offset + d.X
+            local cy = startPos.Y.Scale * bounds.Y + startPos.Y.Offset + d.Y
+            local minX = ap.X * sz.X + 8
+            local maxX = math.max(minX, bounds.X - (1 - ap.X) * sz.X - 8)
+            local minY = ap.Y * sz.Y + 8
+            local maxY = math.max(minY, bounds.Y - (1 - ap.Y) * sz.Y - 8)
+            target.Position = UDim2.fromOffset(math.clamp(cx, minX, maxX), math.clamp(cy, minY, maxY))
+        end
+    end))
+end
+
+-- Top 4-color accent strip
+local Strip = UI.mk("Frame", { Size = UDim2.new(1, 0, 0, 3), BackgroundColor3 = WHITE, BorderSizePixel = 0, ZIndex = 5 }, Main)
+UI.mk("UIGradient", { Color = GEMINI_SEQ }, Strip)
+
+-- Header bar
+local Top = UI.mk("Frame", {
+    Position = UDim2.new(0, 0, 0, 3), Size = UDim2.new(1, 0, 0, 54),
+    BackgroundColor3 = C.panel, BorderSizePixel = 0, Active = true,
+}, Main)
+UI.mk("Frame", { Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1), BackgroundColor3 = C.line, BorderSizePixel = 0 }, Top)
+
+local HeadLogoBg = UI.mk("Frame", {
+    Size = UDim2.fromOffset(36, 36), Position = UDim2.new(0, 14, 0.5, -18),
+    BackgroundColor3 = C.row, BorderSizePixel = 0,
+}, Top)
+UI.corner(HeadLogoBg, 10)
+UI.stroke(HeadLogoBg, C.accent, 0.35)
+UI.geminiLogo(HeadLogoBg, 26, UDim2.new(0.5, -13, 0.5, -13))
+
+UI.mk("TextLabel", {
+    Text = "Quang Huy Hub", Font = Enum.Font.GothamBold, TextSize = 15,
+    TextColor3 = C.text, BackgroundTransparency = 1,
+    Position = UDim2.new(0, 60, 0, 8), Size = UDim2.new(0, 210, 0, 20), TextXAlignment = LEFT,
+}, Top)
+UI.mk("TextLabel", {
+    Text = "Giảm Lag Blox Fruits  •  v6 Overhauled", Font = Enum.Font.Gotham, TextSize = 11,
+    TextColor3 = C.dim, BackgroundTransparency = 1,
+    Position = UDim2.new(0, 60, 0, 28), Size = UDim2.new(0, 230, 0, 16), TextXAlignment = LEFT,
+}, Top)
+
+local Pill = UI.mk("Frame", {
+    Size = UDim2.fromOffset(150, 28), Position = UDim2.new(1, -(80 + 14 + 150), 0.5, -14),
+    BackgroundColor3 = C.row, BorderSizePixel = 0,
+}, Top)
+UI.corner(Pill, 14)
+local pillStroke = UI.stroke(Pill, C.line, 0.1)
+local PillLbl = UI.mk("TextLabel", {
+    Text = "GỐC  |  FPS --", Font = Enum.Font.GothamBold, TextSize = 11,
+    TextColor3 = C.accentHi, BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1),
+}, Pill)
+
+local function topButton(text, x, hoverColor, onClick)
+    local b = UI.mk("TextButton", {
+        Text = text, Font = Enum.Font.GothamBold, TextSize = 14,
+        TextColor3 = C.text, BackgroundColor3 = C.row, BorderSizePixel = 0,
+        Size = UDim2.fromOffset(30, 30), Position = UDim2.new(1, x, 0.5, -15), AutoButtonColor = false,
+    }, Top)
+    UI.corner(b, 8)
+    local st = UI.stroke(b, C.line, 0.25)
+    UI.hover(b, C.row, hoverColor, st, 0.25, 0.05)
+    b.MouseButton1Click:Connect(onClick)
+    return b
+end
+
+makeDraggable(Top, Main)
+
+-- Sidebar
+local SideWrap = UI.mk("Frame", {
+    Position = UDim2.new(0, 0, 0, 57), Size = UDim2.new(0, 162, 1, -87),
+    BackgroundColor3 = C.panel, BorderSizePixel = 0,
+}, Main)
+UI.mk("Frame", { Size = UDim2.new(0, 1, 1, 0), Position = UDim2.new(1, -1, 0, 0), BackgroundColor3 = C.line, BorderSizePixel = 0 }, SideWrap)
+
+local Side = UI.mk("Frame", { Size = UDim2.new(1, -1, 1, -34), BackgroundTransparency = 1 }, SideWrap)
+UI.mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, Side)
+UI.pad(Side, 12, 12, 14, 0)
+UI.mk("TextLabel", {
+    Text = "ĐIỀU HƯỚNG", Font = Enum.Font.GothamBold, TextSize = 10,
+    TextColor3 = C.dim, BackgroundTransparency = 1,
+    Size = UDim2.new(1, 0, 0, 16), TextXAlignment = LEFT, LayoutOrder = 0,
+}, Side)
+UI.mk("TextLabel", {
+    Text = "RightCtrl ẩn • F8 3D", Font = Enum.Font.Gotham, TextSize = 10,
+    TextColor3 = C.dim, BackgroundTransparency = 1,
+    Position = UDim2.new(0, 14, 1, -24), Size = UDim2.new(1, -20, 0, 16), TextXAlignment = LEFT,
+}, SideWrap)
+
+-- Content & Status Bar
+local Content = UI.mk("Frame", {
+    Position = UDim2.new(0, 162, 0, 57), Size = UDim2.new(1, -162, 1, -87),
+    BackgroundTransparency = 1,
+}, Main)
+
+local Bar = UI.mk("Frame", {
+    Position = UDim2.new(0, 0, 1, -30), Size = UDim2.new(1, 0, 0, 30),
+    BackgroundColor3 = C.panel, BorderSizePixel = 0,
+}, Main)
+UI.mk("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.line, BorderSizePixel = 0 }, Bar)
+local StatusDot = UI.mk("Frame", {
+    Size = UDim2.fromOffset(7, 7), Position = UDim2.new(0, 14, 0.5, -3),
+    BackgroundColor3 = C.dim, BorderSizePixel = 0,
+}, Bar)
+UI.corner(StatusDot, 4)
+local StatusLbl = UI.mk("TextLabel", {
+    Text = S.Status, Font = Enum.Font.Gotham, TextSize = 11,
+    TextColor3 = C.dim, BackgroundTransparency = 1,
+    Position = UDim2.new(0, 29, 0, 0), Size = UDim2.new(1, -42, 1, 0),
+    TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd,
+}, Bar)
+
+-- Component Builders
+local tabs, pages, orders = {}, {}, {}
+
+local function ord(page)
+    orders[page] = (orders[page] or 0) + 1
+    return orders[page]
+end
+
+local function selectTab(name)
+    for n, t in pairs(tabs) do
+        local on = (n == name)
+        UI.tween(t.btn, { BackgroundTransparency = on and 0 or 1 }, 0.14)
+        t.text.TextColor3 = on and C.accentHi or C.dim
+        t.setIcon(on and C.accent or C.dim)
+        t.bar.Visible = on
+        t.stroke.Transparency = on and 0.35 or 1
+        pages[n].Visible = on
+    end
+end
+
+local function newPage(name, icon, order)
+    local sf = UI.mk("ScrollingFrame", {
+        Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
+        ScrollBarThickness = 4, ScrollBarImageColor3 = C.accent, ScrollBarImageTransparency = 0.35,
+        CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
+    }, Content)
+    UI.mk("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, sf)
+    UI.pad(sf, 16, 18, 14, 16)
+    pages[name] = sf
+
+    local b = UI.mk("TextButton", {
+        Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = C.rowHi, BackgroundTransparency = 1,
+        Text = "", AutoButtonColor = false, BorderSizePixel = 0, LayoutOrder = order,
+    }, Side)
+    UI.corner(b, 10)
+    local bst = UI.stroke(b, C.accent, 1)
+    local bar = UI.mk("Frame", {
+        Size = UDim2.fromOffset(3, 18), Position = UDim2.new(0, 3, 0.5, -9),
+        BackgroundColor3 = C.accent, BorderSizePixel = 0, Visible = false,
+    }, b)
+    UI.corner(bar, 2)
+    local setIcon = UI.makeIcon(b, icon, 19, UDim2.new(0, 14, 0.5, -9))
+    local t = UI.mk("TextLabel", {
+        Text = name, Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = C.dim,
+        BackgroundTransparency = 1, Position = UDim2.new(0, 42, 0, 0), Size = UDim2.new(1, -46, 1, 0),
+        TextXAlignment = LEFT,
+    }, b)
+    tabs[name] = { btn = b, text = t, bar = bar, stroke = bst, setIcon = setIcon }
+    b.MouseButton1Click:Connect(function() selectTab(name) end)
+    b.MouseEnter:Connect(function()
+        if not bar.Visible then UI.tween(b, { BackgroundTransparency = 0.6 }, 0.12) end
+    end)
+    b.MouseLeave:Connect(function()
+        if not bar.Visible then UI.tween(b, { BackgroundTransparency = 1 }, 0.12) end
+    end)
+    return sf
+end
+
+local function pageHeader(page, title, subtitle)
+    local f = UI.mk("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, LayoutOrder = ord(page) }, page)
+    UI.mk("TextLabel", {
+        Text = title, Font = Enum.Font.GothamBold, TextSize = 20, TextColor3 = C.text,
+        BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), TextXAlignment = LEFT,
+    }, f)
+    UI.mk("TextLabel", {
+        Text = subtitle, Font = Enum.Font.Gotham, TextSize = 11, TextColor3 = C.dim,
+        BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 25), Size = UDim2.new(1, 0, 0, 16),
+        TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd,
+    }, f)
+end
+
+local function addSection(page, text, color)
+    local f = UI.mk("Frame", { Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = ord(page) }, page)
+    local d = UI.mk("Frame", {
+        Size = UDim2.fromOffset(3, 12), Position = UDim2.new(0, 0, 0.5, -6),
+        BackgroundColor3 = color or C.accent, BorderSizePixel = 0,
+    }, f)
+    UI.corner(d, 2)
+    UI.mk("TextLabel", {
+        Text = string.upper(text), Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = C.dim,
+        BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, 0), Size = UDim2.new(1, -10, 1, 0),
+        TextXAlignment = LEFT,
+    }, f)
+    return f
+end
+
+local function card(page, h)
+    local row = UI.mk("Frame", {
+        Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = C.row,
+        BorderSizePixel = 0, LayoutOrder = ord(page),
+    }, page)
+    UI.corner(row, 10)
+    UI.stroke(row, C.line, 0.1)
+    return row
+end
+
+local function addTiles(page, specs)
+    local f = UI.mk("Frame", { Size = UDim2.new(1, 0, 0, 58), BackgroundTransparency = 1, LayoutOrder = ord(page) }, page)
+    UI.mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, f)
+    local n = #specs
+    local labels = {}
+    for i, sp in ipairs(specs) do
+        local t = UI.mk("Frame", {
+            Size = UDim2.new(1 / n, -8 * (n - 1) / n, 1, 0),
+            BackgroundColor3 = WHITE, BorderSizePixel = 0, LayoutOrder = i,
+        }, f)
+        UI.corner(t, 10)
+        UI.stroke(t, C.line, 0.1)
+        UI.gradient(t, C.rowHi, C.row, 110)
+        UI.mk("TextLabel", {
+            Text = string.upper(sp[1]), Font = Enum.Font.GothamBold, TextSize = 9, TextColor3 = C.dim,
+            BackgroundTransparency = 1, Position = UDim2.new(0, 11, 0, 9), Size = UDim2.new(1, -22, 0, 12),
+            TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd,
+        }, t)
+        labels[i] = UI.mk("TextLabel", {
+            Text = sp[2], Font = Enum.Font.GothamBold, TextSize = 17, TextColor3 = sp[3] or C.accentHi,
+            BackgroundTransparency = 1, Position = UDim2.new(0, 11, 0, 24), Size = UDim2.new(1, -22, 0, 24),
+            TextXAlignment = LEFT, TextTruncate = Enum.TextTruncate.AtEnd,
+        }, t)
+    end
+    return labels
+end
+
+local function addToggle(page, text, desc, initial, onChange)
+    local h = desc and 52 or 42
+    local row = UI.mk("TextButton", {
+        Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = C.row, BorderSizePixel = 0,
+        Text = "", AutoButtonColor = false, LayoutOrder = ord(page),
+    }, page)
+    UI.corner(row, 10)
+    local st = UI.stroke(row, C.line, 0.1)
+    UI.mk("TextLabel", {
+        Text = text, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.text,
+        BackgroundTransparency = 1, Position = UDim2.new(0, 14, 0, desc and 9 or 0),
+        Size = UDim2.new(1, -78, 0, desc and 16 or h), TextXAlignment = LEFT,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, row)
+    if desc then
+        UI.mk("TextLabel", {
+            Text = desc, Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.dim,
+            BackgroundTransparency = 1, Position = UDim2.new(0, 14, 0, 27),
+            Size = UDim2.new(1, -78, 0, 15), TextXAlignment = LEFT,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, row)
+    end
+    local sw = UI.mk("Frame", {
+        Size = UDim2.fromOffset(42, 22), Position = UDim2.new(1, -54, 0.5, -11),
+        BackgroundColor3 = C.off, BorderSizePixel = 0,
+    }, row)
+    UI.corner(sw, 11)
+    local knob = UI.mk("Frame", {
+        Size = UDim2.fromOffset(16, 16), Position = UDim2.new(0, 3, 0.5, -8),
+        BackgroundColor3 = WHITE, BorderSizePixel = 0,
+    }, sw)
+    UI.corner(knob, 8)
+
+    local on = false
+    local function setState(v, fire)
+        on = v and true or false
+        UI.tween(knob, { Position = on and UDim2.new(0, 23, 0.5, -8) or UDim2.new(0, 3, 0.5, -8) }, 0.14)
+        UI.tween(sw, { BackgroundColor3 = on and C.accent or C.off }, 0.14)
+        UI.tween(row, { BackgroundColor3 = on and C.rowHi or C.row }, 0.14)
+        st.Color = on and C.accent or C.line
+        st.Transparency = on and 0.4 or 0.1
+        if fire and onChange then onChange(on) end
+    end
+    setState(initial, false)
+    row.MouseButton1Click:Connect(function() setState(not on, true) end)
+    return setState
+end
+
+local function addSegmented(page, label, options, currentVal, onSelect)
+    local row = card(page, 60)
+    UI.mk("TextLabel", {
+        Text = label, Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = C.text,
+        BackgroundTransparency = 1, Position = UDim2.new(0, 14, 0, 7),
+        Size = UDim2.new(1, -28, 0, 16), TextXAlignment = LEFT,
+    }, row)
+    local track = UI.mk("Frame", {
+        Position = UDim2.new(0, 12, 0, 28), Size = UDim2.new(1, -24, 0, 24),
+        BackgroundColor3 = C.bg, BorderSizePixel = 0,
+    }, row)
+    UI.corner(track, 7)
+    UI.pad(track, 2, 2, 2, 2)
+
+    local n = #options
+    local btns = {}
+    local function setSelected(val, fire)
+        for _, item in ipairs(btns) do
+            local active = (item.val == val)
+            UI.tween(item.btn, {
+                BackgroundColor3 = active and C.accent or C.bg,
+                BackgroundTransparency = active and 0 or 1,
+                TextColor3 = active and WHITE or C.dim,
+            }, 0.12)
+        end
+        if fire and onSelect then onSelect(val) end
+    end
+
+    for i, opt in ipairs(options) do
+        local b = UI.mk("TextButton", {
+            Text = opt.label, Font = Enum.Font.GothamBold, TextSize = 10,
+            TextColor3 = C.dim, BackgroundColor3 = C.bg, BackgroundTransparency = 1,
+            BorderSizePixel = 0, AutoButtonColor = false,
+            Size = UDim2.new(1 / n, 0, 1, 0), Position = UDim2.new((i - 1) / n, 0, 0, 0),
+        }, track)
+        UI.corner(b, 6)
+        btns[i] = { btn = b, val = opt.val }
+        b.MouseButton1Click:Connect(function() setSelected(opt.val, true) end)
+    end
+    setSelected(currentVal, false)
+    return setSelected
+end
+
+local function addButton(page, text, kind, onClick)
+    local primary = (kind == "primary")
+    local base = primary and C.accent or (kind == "restore" and C.restoreBg or C.row)
+    local over = primary and C.accentHi or (kind == "restore" and C.restoreHi or C.rowHi)
+    local b = UI.mk("TextButton", {
+        Text = text, Font = Enum.Font.GothamBold, TextSize = 12,
+        TextColor3 = (primary or kind == "restore") and WHITE or C.text,
+        BackgroundColor3 = base, BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 38), AutoButtonColor = false, LayoutOrder = ord(page),
+    }, page)
+    UI.corner(b, 10)
+    local st = (not primary) and UI.stroke(b, kind == "restore" and C.accent or C.line, kind == "restore" and 0.4 or 0.1) or nil
+    UI.hover(b, base, over, st)
+    b.MouseButton1Click:Connect(function() task.spawn(onClick) end)
+    return b, st
+end
+
+local function addButtonRow(page, specs)
+    local f = UI.mk("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, LayoutOrder = ord(page) }, page)
+    local n = #specs
+    for i, sp in ipairs(specs) do
+        local primary = (sp[2] == "primary")
+        local base = primary and C.accent or C.row
+        local over = primary and C.accentHi or C.rowHi
+        local b = UI.mk("TextButton", {
+            Text = sp[1], Font = Enum.Font.GothamBold, TextSize = 11,
+            TextColor3 = primary and WHITE or C.text,
+            BackgroundColor3 = base, BorderSizePixel = 0,
+            Size = UDim2.new(1 / n, -4, 1, 0),
+            Position = UDim2.new((i - 1) / n, (i > 1) and 4 or 0, 0, 0),
+            AutoButtonColor = false,
+        }, f)
+        UI.corner(b, 9)
+        if not primary then UI.stroke(b, C.line, 0.1) end
+        UI.hover(b, base, over)
+        b.MouseButton1Click:Connect(function() task.spawn(sp[3]) end)
+    end
+end
+
+-- ============================================================
+-- 8. PAGES (GIẢM LAG • TÙY CHỈNH • GIÁM SÁT • CÀI ĐẶT)
+-- ============================================================
+local PgBoost    = newPage("Giảm Lag", "boost", 1)
+local PgTune     = newPage("Tùy chỉnh", "tune", 2)
+local PgStats    = newPage("Giám sát", "stats", 3)
+local PgSettings = newPage("Cài đặt", "settings", 4)
+
+-- ---------------- Tab 1: Giảm Lag ----------------
+pageHeader(PgBoost, "Giảm Lag", "Chọn nhanh mức tối ưu Blox Fruits — lưu giá trị gốc tự động")
+local BoostTiles = addTiles(PgBoost, {
+    { "FPS", "--", C.green },
+    { "Ping", "--", C.accentHi },
+    { "Đã tối ưu", "0", C.amber },
+    { "Chất lượng", "GỐC", C.text },
+})
+
+addSection(PgBoost, "Chế độ tối ưu", C.accent)
+
+local PRESET_CARDS = {
+    {
+        level = 20, title = "Nhẹ", badge = nil, ratio = 0.25, color = C.green,
+        desc = "Tắt đổ bóng, Bloom/Blur/SunRays, nước êm. Đồ họa gần như giữ nguyên bản.",
+    },
+    {
+        level = 50, title = "Vừa", badge = "GỢI Ý", ratio = 0.55, color = C.amber,
+        desc = "Giữ màu & phạm vi chiêu (Neon/ForceField, Beam phẳng). Ẩn hạt, khói lửa, Trail, Highlight, đèn chiêu. Map phẳng dễ nhìn.",
+    },
+    {
+        level = 70, title = "Mạnh", badge = nil, ratio = 0.80, color = C.red,
+        desc = "Gồm mức 50%, tắt thêm Beam, toàn bộ đèn, ẩn Decal/Texture, giảm chi tiết Mesh & chuyển Lighting Compatibility.",
+    },
+    {
+        level = 90, title = "Ultra", badge = "SIÊU NHẸ", ratio = 1.0, color = C.violet,
+        desc = "Tối đa FPS cho máy yếu/treo farm: gồm mức 70% + giới hạn tầm nhìn sương mù (Fog). Vẫn giữ khối màu chiêu để né đòn.",
+    },
+}
+
+local presetCards = {}
+
+for _, info in ipairs(PRESET_CARDS) do
+    local c = UI.mk("TextButton", {
+        Size = UDim2.new(1, 0, 0, 74), BackgroundColor3 = C.row,
+        BorderSizePixel = 0, Text = "", AutoButtonColor = false,
+        ClipsDescendants = true, LayoutOrder = ord(PgBoost),
+    }, PgBoost)
+    UI.corner(c, 11)
+    UI.gradient(c, WHITE, Color3.fromRGB(205, 214, 232), 90)
+    local st = UI.stroke(c, C.line, 0.2, 1)
+
+    local accent = UI.mk("Frame", {
+        Size = UDim2.fromOffset(4, 52), Position = UDim2.fromOffset(8, 11),
+        BackgroundColor3 = info.color, BackgroundTransparency = 0.35, BorderSizePixel = 0,
+    }, c)
+    UI.corner(accent, 2)
+
+    local titleRow = UI.mk("Frame", {
+        Size = UDim2.new(1, -118, 0, 20), Position = UDim2.fromOffset(20, 8),
+        BackgroundTransparency = 1,
+    }, c)
+    UI.mk("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        VerticalAlignment = Enum.VerticalAlignment.Center,
+        Padding = UDim.new(0, 6),
+    }, titleRow)
+
+    local pct = UI.mk("TextLabel", {
+        AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 18),
+        BackgroundColor3 = info.color, BackgroundTransparency = 0.8,
+        TextColor3 = info.color, Font = Enum.Font.GothamBlack, TextSize = 10,
+        Text = info.level .. "%",
+    }, titleRow)
+    UI.corner(pct, 5)
+    UI.pad(pct, 6, 6, 0, 0)
+
+    UI.mk("TextLabel", {
+        AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 18),
+        BackgroundTransparency = 1, TextColor3 = C.text,
+        Font = Enum.Font.GothamBold, TextSize = 13, Text = info.title,
+    }, titleRow)
+
+    if info.badge then
+        local bdg = UI.mk("TextLabel", {
+            AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 16),
+            BackgroundColor3 = info.color, BackgroundTransparency = 0.82,
+            TextColor3 = info.color, Font = Enum.Font.GothamBold, TextSize = 8,
+            Text = info.badge,
+        }, titleRow)
+        UI.corner(bdg, 4)
+        UI.pad(bdg, 5, 5, 0, 0)
+    end
+
+    local tag = UI.mk("TextLabel", {
+        Size = UDim2.fromOffset(80, 20), Position = UDim2.new(1, -90, 0, 8),
+        BackgroundColor3 = C.off, TextColor3 = C.text,
+        Font = Enum.Font.GothamBold, TextSize = 9, Text = "CHỌN",
+    }, c)
+    UI.corner(tag, 6)
+
+    UI.mk("TextLabel", {
+        Size = UDim2.new(1, -30, 0, 32), Position = UDim2.fromOffset(20, 30),
+        BackgroundTransparency = 1, TextXAlignment = LEFT, TextYAlignment = Enum.TextYAlignment.Top,
+        TextWrapped = true, TextColor3 = C.dim, Font = Enum.Font.Gotham, TextSize = 10,
+        LineHeight = 1.15, Text = info.desc,
+    }, c)
+
+    local track = UI.mk("Frame", {
+        Size = UDim2.new(1, -30, 0, 3), Position = UDim2.new(0, 20, 1, -8),
+        BackgroundColor3 = C.line, BackgroundTransparency = 0.55, BorderSizePixel = 0,
+    }, c)
+    UI.corner(track, 2)
+    local fill = UI.mk("Frame", {
+        Size = UDim2.fromScale(info.ratio, 1), BackgroundColor3 = info.color,
+        BackgroundTransparency = 0.35, BorderSizePixel = 0,
+    }, track)
+    UI.corner(fill, 2)
+
+    presetCards[info.level] = {
+        btn = c, stroke = st, tag = tag, accent = accent, fill = fill, color = info.color,
+    }
+
+    c.MouseEnter:Connect(function()
+        if S.CurrentLevel ~= info.level then
+            UI.tween(c, { BackgroundColor3 = C.rowHi }, 0.12)
+            UI.tween(st, { Transparency = 0.05 }, 0.12)
+        end
+    end)
+    c.MouseLeave:Connect(function()
+        if S.CurrentLevel ~= info.level then
+            UI.tween(c, { BackgroundColor3 = C.row }, 0.12)
+            UI.tween(st, { Transparency = 0.2 }, 0.12)
+        end
+    end)
+    c.MouseButton1Click:Connect(function()
+        Engine.apply(info.level, PRESETS[info.level], false)
+    end)
+end
+
+local restoreBtn, restoreStroke = addButton(PgBoost, "↺   Khôi phục đồ họa gốc", "restore", function()
+    if S.CurrentLevel or S.Stats.BackupProps > 0 then
+        Engine.restore(true)
+    else
+        setStatus("Đang ở đồ họa gốc rồi", false)
+    end
+end)
+
+-- ---------------- Tab 2: Tùy chỉnh ----------------
+pageHeader(PgTune, "Tùy chỉnh", "Tinh chỉnh từng hiệu ứng riêng biệt — nhấn Áp dụng để chạy ngay")
+
+local tuneSetters = {}
+local function addCustomToggle(key, title, desc)
+    tuneSetters[key] = addToggle(PgTune, title, desc, S.CustomCfg[key], function(v)
+        S.CustomCfg[key] = v
+    end)
+end
+
+addSection(PgTune, "Chất lượng đồ họa & hiệu ứng", C.gBlue)
+tuneSetters.quality = addSegmented(PgTune, "Mức chất lượng Render (Roblox QualityLevel)", {
+    { label = "Q1",  val = 1 },
+    { label = "Q2",  val = 2 },
+    { label = "Q4",  val = 4 },
+    { label = "Q6",  val = 6 },
+    { label = "Q8",  val = 8 },
+    { label = "Q10", val = 10 },
+}, S.CustomCfg.quality, function(v) S.CustomCfg.quality = v end)
+addCustomToggle("hideHeavyEffects", "Ẩn Particle / Trail / Khói lửa / Highlight", "Giảm mạnh lag GPU/CPU trong combat đông người")
+tuneSetters.beamMode = addSegmented(PgTune, "Chế độ Beam (tia năng lượng chiêu thức)", {
+    { label = "Giữ nguyên", val = "keep" },
+    { label = "Đơn giản",   val = "simplify" },
+    { label = "Tắt hẳn",    val = "off" },
+}, S.CustomCfg.beamMode, function(v) S.CustomCfg.beamMode = v end)
+tuneSetters.lightMode = addSegmented(PgTune, "Chế độ ánh sáng động (Point / Spot / Surface Light)", {
+    { label = "Giữ nguyên", val = "keep" },
+    { label = "Đèn chiêu",  val = "fx" },
+    { label = "Tắt tất cả", val = "all" },
+}, S.CustomCfg.lightMode, function(v) S.CustomCfg.lightMode = v end)
+addCustomToggle("postFx20", "Tắt Bloom / Blur / SunRays / DepthOfField", "Giảm chói và làm nét khung hình")
+addCustomToggle("postFx50", "Tắt Clouds / ColorCorrection", "Loại bỏ mây dày và lớp lọc màu")
+
+addSection(PgTune, "Bản đồ & đổ bóng", C.gYellow)
+addCustomToggle("globalShadows", "Tắt đổ bóng toàn cảnh (GlobalShadows)", "Tăng FPS rõ rệt ở khu vực đảo lớn")
+addCustomToggle("partShadows", "Tắt đổ bóng từng khối (CastShadow)", "Nhẹ CPU dựng bóng động")
+addCustomToggle("flatMap", "Làm phẳng Map (SmoothPlastic)", "Giảm shader phức tạp, giữ màu đất/cát/cỏ dễ nhìn")
+addCustomToggle("hideTextures", "Ẩn Decal & Texture", "Giảm RAM VRAM và tăng tốc dựng hình")
+addCustomToggle("meshPerformance", "Giảm chi tiết MeshPart (Performance)", "Ưu tiên FPS cho máy yếu")
+addCustomToggle("calmWater", "Làm phẳng mặt nước (tắt sóng & phản chiếu)", "Rất hiệu quả khi di chuyển trên biển")
+addCustomToggle("terrainDecoration", "Giữ cỏ 3D (Terrain Decoration)", "Tắt đi để giảm thêm lag ở đảo cây cỏ")
+addCustomToggle("flatSky", "Làm phẳng bầu trời & Atmosphere", "Bỏ sao, mặt trời/trăng, sương mù nặng")
+addCustomToggle("flatLighting", "Tắt phản xạ môi trường (Diffuse/Specular)", "Giảm chi phí ánh sáng PBR")
+addCustomToggle("legacyTech", "Ép Lighting Compatibility (nếu hỗ trợ)", "Tăng FPS mạnh trên PC yếu / laptop cũ")
+addCustomToggle("clampFog", "Giới hạn tầm nhìn Fog (Ultra)", "Ẩn xa để đỡ render đảo không cần thiết")
+
+addSection(PgTune, "Bảo vệ gameplay", C.gGreen)
+addCustomToggle("protectSkills", "Bảo vệ màu & khối chiêu (Neon / ForceField)", "Luôn nhìn rõ chiêu để PvP và né đòn")
+addCustomToggle("protectChars", "Bảo vệ nhân vật, phụ kiện & vũ khí", "Không làm mất mặt/áo/kiếm nhân vật")
+
+addSection(PgTune, "Tự động & AFK", C.violet)
+addToggle(PgTune, "Auto Boost khi tụt FPS", "Tự nâng cấp 20 → 50 → 70 → 90 nếu FPS < 25 liên tục 4s", S.Prefs.autoBoost, function(v)
+    S.Prefs.autoBoost = v
+    S.Stats.LowStreak = 0
+    logMsg("Auto Boost: " .. (v and "BẬT" or "TẮT"))
+end)
+addToggle(PgTune, "Chống văng AFK (Anti-Idle)", "Tự giả lập thao tác nhẹ để không bị kick sau 20 phút", S.Prefs.antiIdle, function(v)
+    Engine.setAntiIdle(v)
+    logMsg("Anti-Idle: " .. (v and "BẬT" or "TẮT"))
+end)
+addSegmented(PgTune, "Giới hạn FPS (FPS Cap)" .. (API.setFpsCap and "" or " • Không hỗ trợ"), {
+    { label = "Giữ nguyên", val = 0 },
+    { label = "60",       val = 60 },
+    { label = "120",      val = 120 },
+    { label = "240",      val = 240 },
+    { label = "Max",      val = 999 },
+}, S.Prefs.fpsCap, function(v)
+    Engine.setFpsCap(v)
+end)
+
+addButtonRow(PgTune, {
+    { "Áp dụng Tùy chỉnh", "primary", function()
+        Engine.apply("custom", S.CustomCfg, true)
+    end },
+    { "Tắt 3D Render (F8)", "ghost", function()
+        Engine.set3DRender(not S.Render3D)
+    end },
+})
+
+local function syncTuneUI()
+    for k, setter in pairs(tuneSetters) do
+        setter(S.CustomCfg[k], false)
+    end
+end
+
+addButtonRow(PgTune, {
+    { "Nạp mẫu 20%", "ghost", function() S.CustomCfg = cloneCfg(PRESETS[20]); syncTuneUI() end },
+    { "Nạp mẫu 50%", "ghost", function() S.CustomCfg = cloneCfg(PRESETS[50]); syncTuneUI() end },
+    { "Nạp mẫu 70%", "ghost", function() S.CustomCfg = cloneCfg(PRESETS[70]); syncTuneUI() end },
+    { "Nạp mẫu 90%", "ghost", function() S.CustomCfg = cloneCfg(PRESETS[90]); syncTuneUI() end },
+})
+
+-- ---------------- Tab 3: Giám sát ----------------
+pageHeader(PgStats, "Giám sát", "Biểu đồ FPS thời gian thực, bộ nhớ và trạng thái tối ưu")
+local StatFpsTiles = addTiles(PgStats, {
+    { "Hiện tại", "--", C.green },
+    { "Trung bình", "--", C.accentHi },
+    { "Thấp nhất", "--", C.amber },
+    { "Cao nhất", "--", C.text },
+})
+
+addSection(PgStats, "Biểu đồ FPS (28 mẫu gần nhất)", C.gGreen)
+local chartCard = card(PgStats, 92)
+local chartWrap = UI.mk("Frame", {
+    Position = UDim2.new(0, 12, 0, 10), Size = UDim2.new(1, -24, 1, -20),
+    BackgroundTransparency = 1,
+}, chartCard)
+UI.mk("UIListLayout", {
+    FillDirection = Enum.FillDirection.Horizontal,
+    VerticalAlignment = Enum.VerticalAlignment.Bottom,
+    HorizontalAlignment = Enum.HorizontalAlignment.Center,
+    Padding = UDim.new(0, 3),
+}, chartWrap)
+
+local sparkBars = {}
+for i = 1, SPARK_N do
+    local col = UI.mk("Frame", {
+        Size = UDim2.new(1 / SPARK_N, -3, 1, 0), BackgroundTransparency = 1, LayoutOrder = i,
+    }, chartWrap)
+    local b = UI.mk("Frame", {
+        AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1),
+        Size = UDim2.new(1, 0, 0.08, 0), BackgroundColor3 = C.off, BorderSizePixel = 0,
+    }, col)
+    UI.corner(b, 2)
+    sparkBars[i] = b
+end
+
+addSection(PgStats, "Hệ thống & Engine", C.gBlue)
+local SysTiles = addTiles(PgStats, {
+    { "Ping (ms)", "--", C.accentHi },
+    { "RAM (MB)", "--", C.violet },
+    { "Thuộc tính lưu", "0", C.amber },
+    { "Hàng đợi", "0", C.dim },
+})
+
+addButtonRow(PgStats, {
+    { "Quét lại Map", "primary", function() Engine.rescan() end },
+    { "Dọn hàng đợi", "ghost", function() Engine.flushQueue() end },
+    { "Thu hồi rác GC", "ghost", function() Engine.forceGC() end },
+})
+
+addSection(PgStats, "Nhật ký hoạt động", C.accent)
+local LogCard = card(PgStats, 98)
+local LogLbl = UI.mk("TextLabel", {
+    Text = "Chưa có hoạt động nào.", Font = Enum.Font.Gotham, TextSize = 11,
+    TextColor3 = C.dim, BackgroundTransparency = 1, TextWrapped = true,
+    TextXAlignment = LEFT, TextYAlignment = Enum.TextYAlignment.Top,
+    Position = UDim2.new(0, 12, 0, 10), Size = UDim2.new(1, -24, 1, -20),
+    LineHeight = 1.25,
+}, LogCard)
+
+-- ---------------- Tab 4: Cài đặt ----------------
+pageHeader(PgSettings, "Cài đặt", "Tùy biến giao diện, ngân sách khung hình và lưu cấu hình")
+
+addSection(PgSettings, "Thanh đo FPS nổi", C.accent)
+addSegmented(PgSettings, "Chế độ hiển thị", {
+    { label = "Gọn (FPS)", val = "compact" },
+    { label = "Đầy đủ",    val = "full" },
+    { label = "Ẩn",        val = "off" },
+}, S.Prefs.badgeMode, function(v)
+    S.Prefs.badgeMode = v
+    applyBadgePrefs()
+end)
+
+addSegmented(PgSettings, "Vị trí hiển thị", {
+    { label = "Trên trái", val = "left" },
+    { label = "Trên giữa", val = "center" },
+    { label = "Trên phải", val = "right" },
+}, S.Prefs.badgePos, function(v)
+    S.Prefs.badgePos = v
+    applyBadgePrefs()
+end)
+
+addSection(PgSettings, "Hiệu năng quét & an toàn", C.gYellow)
+addSegmented(PgSettings, "Ngân sách mỗi khung hình (Frame Budget)", {
+    { label = "2ms (Siêu mượt)", val = 2 },
+    { label = "5ms (Cân bằng)",  val = 5 },
+    { label = "10ms (Quét nhanh)", val = 10 },
+}, S.Prefs.frameBudgetMs, function(v)
+    S.Prefs.frameBudgetMs = v
+    logMsg("Frame Budget đặt thành " .. v .. "ms")
+end)
+
+addToggle(PgSettings, "Khôi phục đồ họa gốc khi nhấn ×", "Tự gỡ sạch kết nối và trả game về ban đầu", S.Prefs.restoreOnClose, function(v)
+    S.Prefs.restoreOnClose = v
+end)
+addToggle(PgSettings, "Chạy Splash Intro khi mở script", "Tắt nếu muốn vào menu ngay lập tức", S.Prefs.playSplash, function(v)
+    S.Prefs.playSplash = v
+end)
+
+local playSplash -- forward decl
+addButtonRow(PgSettings, {
+    { "Lưu cấu hình", "primary", function() ConfigStore.save() end },
+    { "Reset vị trí UI", "ghost", function()
+        Main.Position = UDim2.fromScale(0.5, 0.5)
+        clampToBounds(Main, 8)
+        setStatus("Đã đưa menu về giữa màn hình", false)
+    end },
+    { "Xem lại Splash", "ghost", function()
+        if playSplash then task.spawn(playSplash, true) end
+    end },
+})
+
+local infoCard = card(PgSettings, 54)
+UI.mk("TextLabel", {
+    Text = "Phím tắt:  RightControl — ẩn / hiện menu    •    F8 — bật / tắt 3D Render (AFK)\nMẹo: dùng nút thu gọn (–) để giữ giảm lag chạy nền mà màn hình luôn thoáng.",
+    Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = C.dim,
+    BackgroundTransparency = 1, TextWrapped = true, TextXAlignment = LEFT,
+    Position = UDim2.new(0, 14, 0, 8), Size = UDim2.new(1, -28, 1, -16), LineHeight = 1.35,
+}, infoCard)
+
+-- ============================================================
+-- 9. FLOATING FAB, REFRESH & SPLASH INTRO
+-- ============================================================
+Fab = UI.mk("TextButton", {
+    Text = "", BackgroundColor3 = C.panel, BorderSizePixel = 0,
+    AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(50, 50),
+    Position = UDim2.new(0, 38, 0.5, 0), AutoButtonColor = false,
+    ZIndex = 10, Visible = false,
+}, Gui)
+UI.corner(Fab, 25)
+local fabStroke = UI.stroke(Fab, WHITE, 0.12, 1.6)
+UI.mk("UIGradient", { Color = GEMINI_SEQ, Rotation = 45 }, fabStroke)
+UI.geminiLogo(Fab, 32, UDim2.new(0.5, -16, 0.5, -16), 11)
+local fabDot = UI.mk("Frame", {
+    Size = UDim2.fromOffset(10, 10), Position = UDim2.new(1, -8, 0, 0),
+    BackgroundColor3 = C.green, BorderSizePixel = 0, Visible = false, ZIndex = 12,
+}, Fab)
+UI.corner(fabDot, 5)
+UI.stroke(fabDot, C.bg, 0, 2)
+
+local activeAnim = nil
+local function cancelAnim()
+    if activeAnim then
+        pcall(function() activeAnim:Cancel() end)
+        activeAnim = nil
+    end
+end
+
+local function toggleMain(forceShow)
+    local show = (forceShow ~= nil) and forceShow or (not Main.Visible)
+    cancelAnim()
+    if show then
+        MainScale.Scale = baseScale * 0.9
+        Main.Visible = true
+        clampToBounds(Main, 8)
+        activeAnim = UI.tween(MainScale, { Scale = baseScale }, 0.18, Enum.EasingStyle.Back)
+    else
+        local t = UI.tween(MainScale, { Scale = baseScale * 0.9 }, 0.13, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        activeAnim = t
+        t.Completed:Once(function(state)
+            if state == Enum.PlaybackState.Completed and Gui.Parent then
+                Main.Visible = false
+                activeAnim = nil
+            end
+        end)
+    end
+end
+
+makeDraggable(Fab, Fab, function() toggleMain() end)
+
+local function fpsColor(fps)
+    if fps >= 50 then return C.green
+    elseif fps >= 30 then return C.amber
+    else return C.red end
+end
+
+local function refreshStateUI()
+    local lvl = S.CurrentLevel
+    local actCol = lvl and (LEVEL_COLORS[lvl] or C.accentHi) or nil
+
+    for lv, c in pairs(presetCards) do
+        local active = (lvl == lv)
+        UI.tween(c.btn, { BackgroundColor3 = active and C.rowHi or C.row }, 0.16)
+        UI.tween(c.stroke, {
+            Color = active and c.color or C.line,
+            Transparency = active and 0.05 or 0.2,
+            Thickness = active and 1.5 or 1,
+        }, 0.16)
+        UI.tween(c.tag, {
+            BackgroundColor3 = active and c.color or C.off,
+            TextColor3 = active and C.ink or C.text,
+        }, 0.16)
+        c.tag.Text = active and "ĐANG DÙNG" or "CHỌN"
+        UI.tween(c.accent, { BackgroundTransparency = active and 0 or 0.35 }, 0.16)
+        UI.tween(c.fill, { BackgroundTransparency = active and 0 or 0.35 }, 0.16)
+    end
+
+    if lvl then
+        local txt = (lvl == "custom") and "CUSTOM" or ("Q" .. tostring(S.ActiveCfg and S.ActiveCfg.quality or "?"))
+        BoostTiles[4].Text = txt
+        BoostTiles[4].TextColor3 = actCol
+        StatusDot.BackgroundColor3 = S.Transitioning and C.amber or actCol
+        fabDot.BackgroundColor3 = actCol
+        fabDot.Visible = true
+        UI.tween(restoreBtn, { BackgroundColor3 = C.restoreBg }, 0.16)
+        if restoreStroke then UI.tween(restoreStroke, { Color = C.accent, Transparency = 0.35 }, 0.16) end
+    else
+        BoostTiles[4].Text = "GỐC"
+        BoostTiles[4].TextColor3 = C.text
+        StatusDot.BackgroundColor3 = S.Transitioning and C.amber or C.dim
+        fabDot.Visible = false
+        UI.tween(restoreBtn, { BackgroundColor3 = C.row }, 0.16)
+        if restoreStroke then UI.tween(restoreStroke, { Color = C.line, Transparency = 0.2 }, 0.16) end
+    end
+end
+
+onStateChanged = refreshStateUI
+onRenderChanged = function(enabled)
+    RenderOverlay.Visible = not enabled
+end
+
+local function fullCleanup(doRestore)
+    S.Running = false
+    cancelAnim()
+    if not S.Render3D then
+        pcall(function() RunService:Set3dRenderingEnabled(true) end)
+        S.Render3D = true
+    end
+    if doRestore then
+        Engine.restore(false)
+    else
+        S.Token += 1
+        disconnectRuntimeConns()
+    end
+    if S.IdledConn then pcall(function() S.IdledConn:Disconnect() end); S.IdledConn = nil end
+    for _, c in ipairs(S.Conns) do pcall(function() c:Disconnect() end) end
+    API.clearTbl(S.Conns)
+    if Gui and Gui.Parent then Gui:Destroy() end
+    if FpsGui and FpsGui.Parent then FpsGui:Destroy() end
+end
+
+topButton("—", -76, C.rowHi, function() toggleMain(false) end)
+topButton("×", -42, C.red, function()
+    fullCleanup(S.Prefs.restoreOnClose)
+end)
+
+trackConn(UserInputService.InputBegan:Connect(function(i, gp)
+    if gp then return end
+    if i.KeyCode == Enum.KeyCode.RightControl then
+        toggleMain()
+    elseif i.KeyCode == Enum.KeyCode.F8 then
+        Engine.set3DRender(not S.Render3D)
+    end
+end))
+
+-- Splash reveal mượt (4 pha, nhấn vào để bỏ qua ngay)
+playSplash = function(isReplay)
+    local Splash
+    pcall(function()
+        Splash = UI.mk("TextButton", {
+            Text = "", AutoButtonColor = false,
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(440, 190), BackgroundColor3 = WHITE,
+            BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 30,
+        }, Gui)
+        UI.corner(Splash, 18)
+        local spStroke = UI.stroke(Splash, WHITE, 0.12, 2)
+        UI.mk("UIGradient", { Color = GEMINI_SEQ, Rotation = 20 }, spStroke)
+        local spScale = UI.mk("UIScale", { Scale = baseScale * 0.85 }, Splash)
+
+        local Stage = UI.mk("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.43, 0),
+            Size = UDim2.fromOffset(350, 70), BackgroundTransparency = 1, ZIndex = 31,
+        }, Splash)
+
+        local Star = UI.mk("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 0),
+            Size = UDim2.fromOffset(58, 58), BackgroundTransparency = 1, ZIndex = 32,
+        }, Stage)
+        UI.geminiLogo(Star, 58, UDim2.fromOffset(0, 0), 33)
+
+        local Clip = UI.mk("Frame", {
+            AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 108, 0.5, 0),
+            Size = UDim2.fromOffset(0, 58), BackgroundTransparency = 1,
+            ClipsDescendants = true, ZIndex = 32,
+        }, Stage)
+        UI.mk("TextLabel", {
+            Text = "Quang Huy", Font = Enum.Font.GothamMedium, TextSize = 40,
+            TextColor3 = C.ink, BackgroundTransparency = 1,
+            AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 58),
+            TextXAlignment = LEFT, ZIndex = 33,
+        }, Clip)
+
+        local Rule = UI.mk("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.72, 0),
+            Size = UDim2.fromOffset(0, 3), BackgroundColor3 = WHITE, BorderSizePixel = 0, ZIndex = 32,
+        }, Splash)
+        UI.corner(Rule, 2)
+        UI.mk("UIGradient", { Color = GEMINI_SEQ }, Rule)
+
+        local Sub = UI.mk("TextLabel", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.84, 0),
+            Size = UDim2.fromOffset(360, 20), BackgroundTransparency = 1,
+            Text = "GIẢM LAG BLOX FRUITS  •  V6 OVERHAULED",
+            Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = C.gBlue,
+            TextTransparency = 1, ZIndex = 32,
+        }, Splash)
+
+        local skipped = false
+        Splash.MouseButton1Click:Connect(function() skipped = true end)
+        local function waitOrSkip(sec)
+            local t0 = os.clock()
+            while os.clock() - t0 < sec and not skipped and S.Running do
+                task.wait(0.03)
+            end
+        end
+
+        UI.tween(spScale, { Scale = baseScale }, 0.3, Enum.EasingStyle.Back)
+        waitOrSkip(0.38)
+        if not skipped and S.Running then
+            UI.tween(Star, { Position = UDim2.new(0, 68, 0.5, 0) }, 0.55, Enum.EasingStyle.Quint)
+            UI.tween(Clip, { Size = UDim2.fromOffset(230, 58) }, 0.65, Enum.EasingStyle.Quint)
+            waitOrSkip(0.45)
+        end
+        if not skipped and S.Running then
+            UI.tween(Rule, { Size = UDim2.fromOffset(220, 3) }, 0.35, Enum.EasingStyle.Quint)
+            UI.tween(Sub, { TextTransparency = 0 }, 0.3)
+            waitOrSkip(0.65)
+        end
+
+        UI.tween(spScale, { Scale = baseScale * 0.9 }, 0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+        UI.tween(Splash, { BackgroundTransparency = 1 }, 0.2)
+        for _, d in ipairs(Splash:GetDescendants()) do
+            if d:IsA("TextLabel") then UI.tween(d, { TextTransparency = 1 }, 0.16)
+            elseif d:IsA("Frame") then UI.tween(d, { BackgroundTransparency = 1 }, 0.16)
+            elseif d:IsA("UIStroke") then UI.tween(d, { Transparency = 1 }, 0.16) end
+        end
+        task.wait(0.22)
+    end)
+
+    if Splash and Splash.Parent then Splash:Destroy() end
+    if not isReplay and S.Running and Gui.Parent then
+        Fab.Visible = true
+        toggleMain(true)
+    end
+end
+
+-- ============================================================
+-- 10. TELEMETRY LOOP (FPS SPARKLINE + PING + RAM + AUTO BOOST)
+-- ============================================================
+local frameCount, fpsTimer = 0, 0
+trackConn(RunService.RenderStepped:Connect(function(dt)
+    if dt > 0 then
+        frameCount += 1
+        fpsTimer += dt
+    end
+end))
+
+local function readPing()
+    if not StatsService then return 0 end
+    local ok, v = pcall(function()
+        return StatsService.Network.ServerStatsItem["Data Ping"]:GetValue()
+    end)
+    return (ok and tonumber(v)) and math.floor(v + 0.5) or 0
+end
+
+local function readMemMB()
+    if not StatsService then return 0 end
+    local ok, v = pcall(function() return StatsService:GetTotalMemoryUsageMb() end)
+    return (ok and tonumber(v)) and math.floor(v + 0.5) or 0
+end
+
+local function pushFps(fps)
+    local ring = S.FpsRing
+    ring[#ring + 1] = fps
+    if #ring > SPARK_N then table.remove(ring, 1) end
+
+    local sum, mn, mx = 0, math.huge, 0
+    for i = 1, #ring do
+        local v = ring[i]
+        sum += v
+        if v < mn then mn = v end
+        if v > mx then mx = v end
+    end
+    S.Stats.FpsNow = fps
+    S.Stats.FpsAvg = math.floor(sum / #ring + 0.5)
+    S.Stats.FpsMin = (mn == math.huge) and 0 or mn
+    S.Stats.FpsMax = mx
+end
+
+local function stepAutoBoost(fps)
+    if not S.Prefs.autoBoost or S.Transitioning then
+        S.Stats.LowStreak = 0
+        return
+    end
+    if fps > 0 and fps < 25 then
+        S.Stats.LowStreak += 1
+        if S.Stats.LowStreak >= 8 and (os.clock() - S.Stats.LastBoostAt) > 12 then
+            S.Stats.LowStreak = 0
+            S.Stats.LastBoostAt = os.clock()
+            local nxt = nil
+            if S.CurrentLevel == nil then nxt = 20
+            elseif S.CurrentLevel == 20 then nxt = 50
+            elseif S.CurrentLevel == 50 then nxt = 70
+            elseif S.CurrentLevel == 70 then nxt = 90 end
+            if nxt then
+                logMsg("Auto Boost: FPS thấp (" .. fps .. "), nâng lên " .. nxt .. "%")
+                Engine.apply(nxt, PRESETS[nxt], false)
+            end
+        end
+    else
+        S.Stats.LowStreak = 0
+    end
+end
+
+local function updateSparkline()
+    local ring = S.FpsRing
+    local scaleMax = math.max(60, S.Stats.FpsMax)
+    local offset = SPARK_N - #ring
+    for i = 1, SPARK_N do
+        local bar = sparkBars[i]
+        local idx = i - offset
+        if idx >= 1 then
+            local v = ring[idx]
+            local frac = math.clamp(v / scaleMax, 0.08, 1)
+            bar.Size = UDim2.new(1, 0, frac, 0)
+            bar.BackgroundColor3 = fpsColor(v)
+        else
+            bar.Size = UDim2.new(1, 0, 0.06, 0)
+            bar.BackgroundColor3 = C.off
+        end
+    end
+end
+
+task.spawn(function()
+    while S.Running and Gui.Parent do
+        task.wait(0.45)
+        if not S.Running then break end
+
+        if fpsTimer >= 0.35 then
+            local fps = math.max(0, math.floor(frameCount / fpsTimer + 0.5))
+            frameCount, fpsTimer = 0, 0
+            pushFps(fps)
+            stepAutoBoost(fps)
+        end
+
+        S.Stats.Ping = readPing()
+        S.Stats.MemoryMB = readMemMB()
+
+        local fCol = fpsColor(S.Stats.FpsNow)
+        local lvlTag = S.CurrentLevel
+            and ((S.CurrentLevel == "custom") and "CUSTOM" or (S.CurrentLevel .. "%"))
+            or "GỐC"
+
+        -- Floating FPS Badge
+        if FpsPill.Visible then
+            fpsDot.BackgroundColor3 = fCol
+            fpsStroke.Color = fCol
+            fpsLabel.TextColor3 = fCol
+            if S.Prefs.badgeMode == "compact" then
+                fpsLabel.Text = "FPS " .. S.Stats.FpsNow
+            else
+                fpsLabel.Text = "FPS " .. S.Stats.FpsNow .. "  •  " .. S.Stats.Ping .. "ms  •  " .. lvlTag
+            end
+        end
+
+        -- Header pill & status bar
+        PillLbl.Text = lvlTag .. "  |  FPS " .. S.Stats.FpsNow
+        pillStroke.Color = S.CurrentLevel and (LEVEL_COLORS[S.CurrentLevel] or C.accent) or C.line
+        StatusLbl.Text = S.Status
+
+        -- Tab 1 KPI tiles
+        BoostTiles[1].Text = tostring(S.Stats.FpsNow)
+        BoostTiles[1].TextColor3 = fCol
+        BoostTiles[2].Text = S.Stats.Ping > 0 and (S.Stats.Ping .. "ms") or "--"
+        BoostTiles[3].Text = tostring(S.Stats.Optimized)
+
+        -- Tab 3 Monitor (chỉ vẽ biểu đồ khi đang mở tab Giám sát để tiết kiệm CPU)
+        if PgStats.Visible then
+            StatFpsTiles[1].Text = tostring(S.Stats.FpsNow)
+            StatFpsTiles[1].TextColor3 = fCol
+            StatFpsTiles[2].Text = tostring(S.Stats.FpsAvg)
+            StatFpsTiles[3].Text = tostring(S.Stats.FpsMin == math.huge and 0 or S.Stats.FpsMin)
+            StatFpsTiles[4].Text = tostring(S.Stats.FpsMax)
+            SysTiles[1].Text = S.Stats.Ping > 0 and tostring(S.Stats.Ping) or "--"
+            SysTiles[2].Text = S.Stats.MemoryMB > 0 and tostring(S.Stats.MemoryMB) or "--"
+            SysTiles[3].Text = tostring(S.Stats.BackupProps)
+            SysTiles[4].Text = tostring(queueLen())
+            updateSparkline()
+            if #S.Logs > 0 then
+                LogLbl.Text = table.concat(S.Logs, "\n")
+                LogLbl.TextColor3 = C.text
+            end
+        end
+    end
+end)
+
+-- ============================================================
+-- 11. BOOTSTRAP & CLEANUP EXPORT
+-- ============================================================
+selectTab("Giảm Lag")
+refreshStateUI()
+Engine.setAntiIdle(S.Prefs.antiIdle)
+if S.Prefs.fpsCap and S.Prefs.fpsCap > 0 then
+    Engine.setFpsCap(S.Prefs.fpsCap)
+end
+
+local cleanupFn = function() fullCleanup(true) end
+if getgenv then getgenv().__LagReducerCleanup = cleanupFn end
+if _G then _G.QuangHuyLagCleanup = cleanupFn end
+
+logMsg("Đã khởi động Quang Huy Hub v6")
+if S.Prefs.playSplash then
+    task.spawn(playSplash, false)
+else
+    Fab.Visible = true
+    toggleMain(true)
+end
+
+print("[Quang Huy Hub v6] loaded | frame budget: " .. S.Prefs.frameBudgetMs .. "ms | fpscap API: " .. tostring(API.setFpsCap ~= nil))
